@@ -17,13 +17,19 @@ import {
   FileText,
   IndianRupee,
   ChevronDown,
+  GraduationCap,
 } from "lucide-react";
 
 interface GlobalNavbarProps {
   pendingApprovals?: number;
+  pendingEditRequests?: number;
 }
 
-export function GlobalNavbar({ pendingApprovals = 0 }: GlobalNavbarProps) {
+export function GlobalNavbar({
+  pendingApprovals = 0,
+  pendingEditRequests = 0,
+}: GlobalNavbarProps) {
+  const totalPendingCount = pendingApprovals + pendingEditRequests;
   const pathname = usePathname();
   const router = useRouter();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -74,15 +80,13 @@ export function GlobalNavbar({ pendingApprovals = 0 }: GlobalNavbarProps) {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!query.trim()) return;
     const cleanQuery = query.trim();
+    if (!cleanQuery) return;
     setSearchOpen(false);
-    if (cleanQuery.toUpperCase().startsWith("SR-") || /^\d+$/.test(cleanQuery)) {
-      const sr = cleanQuery.toUpperCase().startsWith("SR-") ? cleanQuery.toUpperCase() : `SR-2026-${cleanQuery}`;
-      router.push(`/students/${encodeURIComponent(sr)}`);
-    } else {
-      router.push(`/directory?search=${encodeURIComponent(cleanQuery)}`);
-    }
+    setQuery("");
+    // Route all searches (4-digit SR, legacy SR formats, names, father's name, phone)
+    // to Master Directory where exact-SR ranking & class-filter bypass handle every format cleanly.
+    router.push(`/directory?search=${encodeURIComponent(cleanQuery)}`);
   };
 
   // Primary nav: always visible on desktop
@@ -94,6 +98,7 @@ export function GlobalNavbar({ pendingApprovals = 0 }: GlobalNavbarProps) {
 
   // Secondary nav: shown in "More" dropdown on desktop; all shown in mobile drawer
   const secondaryLinks = [
+    { href: "/promotions", label: "Promotions", icon: GraduationCap },
     { href: "/tc-register", label: "TC Folder", icon: FileText },
     { href: "/fees", label: "Fees & Dues", icon: IndianRupee },
     { href: "/verify", label: "Verify Doc", icon: ShieldCheck },
@@ -102,6 +107,12 @@ export function GlobalNavbar({ pendingApprovals = 0 }: GlobalNavbarProps) {
       label: "Director's Desk",
       icon: Lock,
       badge: pendingApprovals > 0 ? pendingApprovals : undefined,
+    },
+    {
+      href: "/approvals",
+      label: "Edit & TC Approvals",
+      icon: ShieldCheck,
+      badge: pendingEditRequests > 0 ? pendingEditRequests : undefined,
     },
   ];
 
@@ -195,9 +206,9 @@ export function GlobalNavbar({ pendingApprovals = 0 }: GlobalNavbarProps) {
               >
                 More
                 <ChevronDown className={`w-3 h-3 transition-transform ${moreOpen ? "rotate-180" : ""}`} />
-                {pendingApprovals > 0 && (
+                {totalPendingCount > 0 && (
                   <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-black bg-amber-400 text-zinc-950 leading-none">
-                    {pendingApprovals}
+                    {totalPendingCount}
                   </span>
                 )}
               </button>

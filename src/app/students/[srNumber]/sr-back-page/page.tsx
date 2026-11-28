@@ -9,6 +9,10 @@ import {
   generateVerificationQRDataUrl,
 } from "@/lib/document-security";
 import { parseSessionStartYear } from "@/lib/classHierarchy";
+import { getActiveSessionYear } from "@/lib/schoolSettings";
+import { formatStudentFullName } from "@/lib/studentName";
+
+export const dynamic = "force-dynamic";
 
 interface PageProps {
   params: Promise<{
@@ -89,25 +93,28 @@ export default async function SRBackPageServer({ params }: PageProps) {
   const { srNumber } = await params;
   const decodedSrNumber = decodeURIComponent(srNumber).trim();
 
-  // Fetch student along with all AcademicSession records in chronological order
-  const student = await prisma.student.findFirst({
-    where: {
-      OR: [
-        { srNumber: decodedSrNumber },
-        { srNumber: decodedSrNumber.toUpperCase() },
-        { srNumber: decodedSrNumber.toLowerCase() },
-      ],
-    },
-    include: {
-      parents: true,
-      academicSessions: {
-        orderBy: [
-          { sessionYear: "asc" },
-          { createdAt: "asc" },
+  // Fetch active session year + student with all AcademicSession records
+  const [activeSessionYear, student] = await Promise.all([
+    getActiveSessionYear(),
+    prisma.student.findFirst({
+      where: {
+        OR: [
+          { srNumber: decodedSrNumber },
+          { srNumber: decodedSrNumber.toUpperCase() },
+          { srNumber: decodedSrNumber.toLowerCase() },
         ],
       },
-    },
-  });
+      include: {
+        parents: true,
+        academicSessions: {
+          orderBy: [
+            { sessionYear: "asc" },
+            { createdAt: "asc" },
+          ],
+        },
+      },
+    }),
+  ]);
 
   if (!student) {
     return (
@@ -189,6 +196,20 @@ export default async function SRBackPageServer({ params }: PageProps) {
         attendancePercentage = ((annualAttendance / annualTotalDays) * 100).toFixed(1) + "%";
       }
 
+      const rawStatus = (session.resultStatus || "").trim().toUpperCase();
+      let formattedResult = "Enrolled";
+      if (rawStatus === "PROMOTED") {
+        formattedResult = session.promotedToClass ? `Promoted → ${session.promotedToClass}` : "Promoted";
+      } else if (rawStatus === "DETAINED") {
+        formattedResult = session.promotedToClass ? `Detained (${session.promotedToClass})` : "Detained";
+      } else if (rawStatus === "PASSED_OUT" || rawStatus === "PASSED OUT") {
+        formattedResult = "Passed Out";
+      } else if (rawStatus === "ENROLLED" || !rawStatus) {
+        formattedResult = "Enrolled";
+      } else {
+        formattedResult = session.resultStatus || "Enrolled";
+      }
+
       return {
         yearNumber: index + 1,
         sessionYear: session.sessionYear || undefined,
@@ -198,9 +219,9 @@ export default async function SRBackPageServer({ params }: PageProps) {
         annualAttendance,
         annualTotalDays,
         attendancePercentage,
-        resultStatus: session.resultStatus || "—",
+        resultStatus: formattedResult,
         rank: session.rank || null,
-        remarks: null,
+        remarks: session.teacherRemark || null,
         isRecorded: true,
       };
     }
@@ -222,15 +243,17 @@ export default async function SRBackPageServer({ params }: PageProps) {
   const admissionClass = student.admissionClass || firstSession?.className || "Nursery - PP3";
   const admissionDateFormatted = formatDateFormatted(student.admissionDate || student.createdAt);
 
+  const studentFullName = formatStudentFullName(student.firstName, student.middleName, student.lastName);
+
   // Deterministic Cryptographic Anti-Tamper Trace Code
   const traceCode = generateDeterministicTraceCode(
     {
       documentType: "SR_BACK_PAGE",
       srNumber: student.srNumber,
-      studentName: `${student.firstName} ${student.lastName}`.trim(),
+      studentName: studentFullName,
       dateOfBirth: student.dateOfBirth?.toISOString() || null,
       className: admissionClass,
-      sessionYear: firstSession?.sessionYear || "2026-2027",
+      sessionYear: firstSession?.sessionYear || activeSessionYear,
     },
     "SRB"
   );
@@ -247,8 +270,8 @@ export default async function SRBackPageServer({ params }: PageProps) {
       studentSrNumber: student.srNumber,
       traceCode,
       details: JSON.stringify({
-        documentTitle: "Scholar Register 13-Year Progression Folio",
-        studentName: `${student.firstName} ${student.lastName}`.trim(),
+        documentTitle: `Scholar Register ${totalSlots}-Year Progression Folio`,
+        studentName: studentFullName,
         fatherName,
         motherName,
         admissionClass,
@@ -260,7 +283,7 @@ export default async function SRBackPageServer({ params }: PageProps) {
 
   const srBackPageData: SRBackPageData = {
     srNumber: student.srNumber,
-    studentName: `${student.firstName} ${student.lastName}`.trim(),
+    studentName: studentFullName,
     fatherName,
     motherName,
     dateOfBirthFormatted: formatDateFormatted(student.dateOfBirth),

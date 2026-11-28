@@ -15,7 +15,13 @@ async function getHmacCryptoKey(): Promise<CryptoKey> {
   } else if (/^[0-9a-fA-F]{64}$/.test(envKey)) {
     keyBytes = new Uint8Array(envKey.match(/.{1,2}/g)!.map((b) => parseInt(b, 16)));
   } else {
-    keyBytes = new TextEncoder().encode(envKey);
+    const utf8Bytes = new TextEncoder().encode(envKey);
+    if (utf8Bytes.byteLength === 32) {
+      keyBytes = utf8Bytes;
+    } else {
+      const hash = await crypto.subtle.digest("SHA-256", utf8Bytes);
+      keyBytes = new Uint8Array(hash);
+    }
   }
 
   return crypto.subtle.importKey(
@@ -93,8 +99,8 @@ async function isValidDirectorToken(token: string | undefined): Promise<boolean>
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Protect /director-dashboard and all nested routes
-  if (pathname.startsWith("/director-dashboard")) {
+  // Protect /director-dashboard and /approvals (and all nested routes)
+  if (pathname.startsWith("/director-dashboard") || pathname.startsWith("/approvals")) {
     const sessionCookie = request.cookies.get(COOKIE_NAME);
     const token = sessionCookie?.value;
 
@@ -113,5 +119,7 @@ export const config = {
   matcher: [
     "/director-dashboard/:path*",
     "/director-dashboard",
+    "/approvals/:path*",
+    "/approvals",
   ],
 };

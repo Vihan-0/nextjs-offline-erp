@@ -6,7 +6,10 @@ import { PrintableAdmissionFormData } from "@/components/documents/BlankAdmissio
 import { PrintableAdmissionFormClient } from "@/components/documents/PrintableAdmissionFormClient";
 import { getEnclosureUrl } from "@/lib/enclosures";
 import { parseSessionStartYear } from "@/lib/classHierarchy";
+import { formatStudentFullName } from "@/lib/studentName";
 import { ArrowLeft, ShieldAlert } from "lucide-react";
+
+export const dynamic = "force-dynamic";
 
 interface PageProps {
   params: Promise<{
@@ -84,6 +87,7 @@ export default async function EnrolledStudentAdmissionFormPage({ params }: PageP
 
   // Decrypt sensitive credentials
   const decryptedStudentAadhar = student.aadharNumber ? decryptData(student.aadharNumber) : null;
+  const decryptedApaarId = student.apaarId ? decryptData(student.apaarId) : null;
   const decryptedFatherAadhar = father?.aadharNumber ? decryptData(father.aadharNumber) : null;
   const decryptedMotherAadhar = mother?.aadharNumber ? decryptData(mother.aadharNumber) : null;
   const rawPan = father?.panNumber || mother?.panNumber || primaryParent?.panNumber;
@@ -97,7 +101,7 @@ export default async function EnrolledStudentAdmissionFormPage({ params }: PageP
 
   const printableData: PrintableAdmissionFormData = {
     srNumber: student.srNumber,
-    studentName: `${student.firstName} ${student.lastName}`.trim(),
+    studentName: formatStudentFullName(student.firstName, student.middleName, student.lastName),
     dateOfBirth: dobStr,
     gender: student.gender,
     bloodGroup: student.bloodGroup || undefined,
@@ -106,7 +110,7 @@ export default async function EnrolledStudentAdmissionFormPage({ params }: PageP
     category: student.category || "General",
     aadharNumber: decryptedStudentAadhar || undefined,
     penNumber: student.penNumber || undefined,
-    apaarId: student.apaarId || undefined,
+    apaarId: decryptedApaarId || undefined,
     admissionClass,
     admissionSession,
     admissionDate: admissionDateStr,

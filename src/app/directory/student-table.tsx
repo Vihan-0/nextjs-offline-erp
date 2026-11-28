@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -20,7 +20,7 @@ import {
   X,
   Edit3,
 } from "lucide-react";
-import { deleteStudentAction } from "@/actions/student";
+import { deleteStudentAction, getStudentEditDataAction } from "@/actions/student";
 import { getEnclosureUrl } from "@/lib/enclosures";
 import { getReportCardPathForClass, resolveCanonicalClassName } from "@/lib/classHierarchy";
 import { isSrSearchQuery, matchSrScore } from "@/lib/srNumber";
@@ -29,6 +29,9 @@ import { EditStudentModal, StudentEditData } from "@/components/students/EditStu
 export type StudentDirectoryItem = {
   id: string;
   srNumber: string;
+  firstName?: string;
+  middleName?: string | null;
+  lastName?: string;
   fullName: string;
   currentClass: string;
   fathersName: string;
@@ -39,16 +42,43 @@ export type StudentDirectoryItem = {
 
 interface StudentTableProps {
   students: StudentDirectoryItem[];
+  initialSearch?: string;
 }
 
-export function StudentTable({ students }: StudentTableProps) {
+export function StudentTable({ students, initialSearch = "" }: StudentTableProps) {
   const router = useRouter();
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(initialSearch);
   const [classFilter, setClassFilter] = useState("All");
   const [deleteTarget, setDeleteTarget] = useState<StudentDirectoryItem | null>(null);
   const [editingStudent, setEditingStudent] = useState<StudentEditData | null>(null);
+  const [loadingEditSr, setLoadingEditSr] = useState<string | null>(null);
+  const [editLoadError, setEditLoadError] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteStatus, setDeleteStatus] = useState<{ success: boolean; message: string } | null>(null);
+
+  // Sync URL `?search=` changes (e.g., when submitting GlobalNavbar search while already on /directory)
+  useEffect(() => {
+    setSearchQuery(initialSearch);
+  }, [initialSearch]);
+
+  const handleOpenEditModal = async (srNumber: string) => {
+    setLoadingEditSr(srNumber);
+    setEditLoadError(null);
+    try {
+      const res = await getStudentEditDataAction(srNumber);
+      if (res.success && res.data) {
+        setEditingStudent(res.data);
+      } else {
+        setEditLoadError(res.error || "Failed to load complete student profile for editing.");
+      }
+    } catch (err) {
+      setEditLoadError(
+        err instanceof Error ? err.message : "Unexpected error loading student details."
+      );
+    } finally {
+      setLoadingEditSr(null);
+    }
+  };
 
   // Extract unique classes for the filter dropdown
   const availableClasses = useMemo(() => {
@@ -211,6 +241,23 @@ export function StudentTable({ students }: StudentTableProps) {
           </div>
         </div>
 
+        {/* Error toast if loading full student profile for edit failed */}
+        {editLoadError && (
+          <div className="px-5 py-2.5 bg-rose-950/80 border-b border-rose-800/60 text-rose-200 text-xs flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              {editLoadError}
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditLoadError(null)}
+              className="text-rose-300 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Table Content */}
         <div className="flex-1 overflow-auto">
           <table className="w-full text-left border-collapse text-xs">
@@ -348,27 +395,19 @@ export function StudentTable({ students }: StudentTableProps) {
                             <span>Dossier</span>
                           </Link>
 
-                          {/* Quick Edit Scholar Details */}
+                          {/* Quick Edit Scholar Details — fetches complete profile to prevent data loss */}
                           <button
                             type="button"
-                            onClick={() => {
-                              const parts = student.fullName.trim().split(" ");
-                              const fName = parts[0] || "";
-                              const lName = parts.slice(1).join(" ") || "";
-                              setEditingStudent({
-                                srNumber: student.srNumber,
-                                firstName: fName,
-                                lastName: lName,
-                                className: student.currentClass,
-                                fatherName: student.fathersName,
-                                fatherPhone: student.contactNumber,
-                                photoPath: student.photoPath,
-                              });
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-bold text-amber-300 bg-amber-950/60 hover:bg-amber-900/60 border border-amber-800/60 rounded-lg transition-colors cursor-pointer"
+                            disabled={loadingEditSr === student.srNumber}
+                            onClick={() => handleOpenEditModal(student.srNumber)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-bold text-amber-300 bg-amber-950/60 hover:bg-amber-900/60 border border-amber-800/60 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
                             title="Edit Scholar Name & Details"
                           >
-                            <Edit3 className="w-3 h-3" />
+                            {loadingEditSr === student.srNumber ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Edit3 className="w-3 h-3" />
+                            )}
                             <span>Edit</span>
                           </button>
 
@@ -445,11 +484,10 @@ export function StudentTable({ students }: StudentTableProps) {
 
             {deleteStatus && (
               <div
-                className={`p-3 rounded-xl text-xs font-bold border ${
-                  deleteStatus.success
-                    ? "bg-emerald-950/60 text-emerald-300 border-emerald-800/60"
-                    : "bg-rose-950/60 text-rose-300 border-rose-800/60"
-                }`}
+                className={`p-3 rounded-xl text-xs font-bold border ${deleteStatus.success
+                  ? "bg-emerald-950/60 text-emerald-300 border-emerald-800/60"
+                  : "bg-rose-950/60 text-rose-300 border-rose-800/60"
+                  }`}
               >
                 {deleteStatus.message}
               </div>

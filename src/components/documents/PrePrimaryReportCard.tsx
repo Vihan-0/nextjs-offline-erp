@@ -1,11 +1,14 @@
 import React from 'react';
-import Image from 'next/image';
-import { convertScoreOrGradeToLetterGrade } from '@/lib/classHierarchy';
+import {
+  convertScoreOrGradeToLetterGrade,
+  formatReportCardResultBanner,
+} from '@/lib/classHierarchy';
+import { parseDualValue, formatDualValue } from '@/lib/dualGrade';
 
 export interface PrePrimaryAssessmentRow {
   category: string;
   subMetric: string;
-  term1?: string; // e.g. "****", "A", etc.
+  term1?: string;
   term2?: string;
   term3?: string;
   term4?: string;
@@ -19,15 +22,15 @@ export interface PrePrimaryReportCardData {
   motherName: string;
   address: string;
   classAndSection: string;
+  rawClassName?: string;
   contactNo: string;
   branch?: string;
   aadhaarNo?: string;
   sessionYear?: string;
-  
-  // Assessment rows
+
+  // Namespaced keys: "<Category> :: <SubMetric>" -> { term1, term2, term3, term4 }
   assessments?: Record<string, { term1?: string; term2?: string; term3?: string; term4?: string }>;
-  
-  // Bottom fields
+
   attendance?: {
     term1?: string;
     term2?: string;
@@ -36,6 +39,8 @@ export interface PrePrimaryReportCardData {
     total?: string;
   };
   teacherRemark?: string;
+  resultStatus?: string;
+  promotedToClass?: string;
   passedAndPromotedToClass?: string;
   schoolReopenOn?: string;
   traceCode?: string;
@@ -85,28 +90,85 @@ export const PRE_PRIMARY_CURRICULUM = [
   },
 ];
 
-// Helper to format grade string into stars (* / ** / *** / ****)
-export function formatStars(grade?: string | null): string {
-  if (!grade) return '';
-  const converted = convertScoreOrGradeToLetterGrade(grade);
-  const clean = (converted || grade).trim().toUpperCase();
-  if (clean === '****' || clean === '4' || clean === 'A+' || clean === 'BEST') return '****';
-  if (clean === '***' || clean === '3' || clean === 'A' || clean === 'BETTER') return '***';
-  if (clean === '**' || clean === '2' || clean === 'B' || clean === 'GOOD') return '**';
-  if (clean === '*' || clean === '1' || clean === 'C' || clean === 'D' || clean === 'SPECIAL ATTENTION') return '*';
-  return clean;
+/** Builds a collision-free namespaced key for Pre-Primary sub-metrics. */
+export function makePrePrimaryKey(category: string, item: string): string {
+  return `${category} :: ${item}`;
+}
+
+function formatSingleStars(raw: string): string {
+  const upper = raw.trim().toUpperCase();
+  if (!upper || upper === '—' || upper === '-' || upper === '–') return '';
+
+  if (upper === 'AB' || upper === 'ABSENT') return 'AB';
+  if (upper === 'ML' || upper === 'LEAVE') return 'ML';
+  if (upper === '****' || upper === '★★★★' || upper === '4' || upper === 'BEST') return '****';
+  if (upper === '***' || upper === '★★★' || upper === '3' || upper === 'BETTER' || upper === 'VERY GOOD') return '***';
+  if (upper === '**' || upper === '★★' || upper === '2' || upper === 'GOOD') return '**';
+  if (upper === '*' || upper === '★' || upper === '1' || upper === 'SPECIAL ATTENTION' || upper === 'SPECIAL ATTENTION REQUIRED') return '*';
+
+  // Numeric score conversion
+  const num = parseFloat(upper);
+  if (!isNaN(num)) {
+    if (num >= 85) return '****';
+    if (num >= 70) return '***';
+    if (num >= 50) return '**';
+    return '*';
+  }
+
+  // Letter grade conversion (handles A+, A, B+, B, C+, C, D, E, A1..E2 cleanly)
+  const letter = convertScoreOrGradeToLetterGrade(upper);
+  if (letter === 'A+') return '****';
+  if (letter === 'A' || letter === 'B+') return '***';
+  if (letter === 'B' || letter === 'C+') return '**';
+  if (letter === 'C' || letter === 'D' || letter === 'E') return '*';
+
+  return '*';
+}
+
+/**
+ * Converts ANY score, letter grade, star rating, or dual slash-separated rating
+ * (e.g. "**** / ***" or "A+ / B") strictly into stars (* / ** / *** / ****) or AB/ML.
+ * Never prints literal "B+" or "E" on the printed Pre-Primary card.
+ */
+export function formatStars(grade?: string | number | null): string {
+  if (grade === null || grade === undefined || grade === '') return '';
+  const raw = String(grade).trim();
+  if (!raw) return '';
+
+  if (raw.includes('/')) {
+    const [leftRaw, rightRaw] = parseDualValue(raw);
+    const leftStars = leftRaw ? formatSingleStars(leftRaw) : '';
+    const rightStars = rightRaw ? formatSingleStars(rightRaw) : '';
+    return formatDualValue(leftStars, rightStars);
+  }
+
+  return formatSingleStars(raw);
 }
 
 export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportCardProps) {
   const sessionYear = data.sessionYear || '2026-2027';
   const branch = data.branch || 'MAIN BRANCH';
   const aadhaarNo = data.aadhaarNo || '—';
-  const schoolReopenOn = data.schoolReopenOn || '01.07.2027';
+  const schoolReopenOn = data.schoolReopenOn || '—';
 
-  // Helper to get grade for a sub-metric
-  const getGrade = (subMetric: string, term: 'term1' | 'term2' | 'term3' | 'term4'): string => {
+  const resultBanner = formatReportCardResultBanner(
+    data.resultStatus,
+    data.promotedToClass ?? data.passedAndPromotedToClass,
+    data.rawClassName || data.classAndSection
+  );
+
+  // Namespaced lookup first (prevents Hindi overwriting English & EVS overwriting Maths)
+  const getGrade = (
+    category: string,
+    subMetric: string,
+    term: 'term1' | 'term2' | 'term3' | 'term4'
+  ): string => {
     if (!data.assessments) return '';
-    const record = data.assessments[subMetric] || data.assessments[subMetric.toLowerCase()];
+    const nsKey = makePrePrimaryKey(category, subMetric);
+    const record =
+      data.assessments[nsKey] ||
+      data.assessments[subMetric] ||
+      data.assessments[subMetric.toLowerCase()];
     if (!record) return '';
     return formatStars(record[term]);
   };
@@ -133,7 +195,6 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
       <div>
         {/* 1. Header Section */}
         <div style={{ position: 'relative', textAlign: 'center', marginBottom: '10px' }}>
-          {/* Tagline at top in red script font */}
           <div
             style={{
               color: '#d32f2f',
@@ -147,7 +208,6 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
             “A Tradition In Quality Education”
           </div>
 
-          {/* School Logo placed on the left */}
           <div
             style={{
               position: 'absolute',
@@ -164,7 +224,6 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
             />
           </div>
 
-          {/* School Name */}
           <h1
             style={{
               color: '#d32f2f',
@@ -179,7 +238,6 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
             TOWN HALL PUBLIC HIGH SCHOOL
           </h1>
 
-          {/* Report Subtitle */}
           <h2
             style={{
               color: '#d32f2f',
@@ -193,7 +251,6 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
             PROGRESS REPORT- PRE - PRIMARY
           </h2>
 
-          {/* Session */}
           <div
             style={{
               fontSize: '12px',
@@ -219,13 +276,13 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
             <tbody>
               <tr style={{ borderBottom: '1.5px solid #0f295b' }}>
                 <td style={{ width: '17%', padding: '4px 6px', borderRight: '1.5px solid #0f295b', color: '#0f295b', fontWeight: '800' }}>
-                  STUDENT'S NAME
+                  STUDENT&apos;S NAME
                 </td>
                 <td style={{ width: '43%', padding: '4px 6px', borderRight: '2px solid #0f295b', color: '#000000', fontWeight: '900', textTransform: 'uppercase' }}>
                   {data.studentName || '—'}
                 </td>
                 <td style={{ width: '18%', padding: '4px 6px', borderRight: '1.5px solid #0f295b', color: '#0f295b', fontWeight: '800' }}>
-                  CLASS & SECTION
+                  CLASS &amp; SECTION
                 </td>
                 <td style={{ width: '22%', padding: '4px 6px', color: '#000000', fontWeight: '900', textTransform: 'uppercase' }}>
                   {data.classAndSection || '—'}
@@ -247,7 +304,7 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
               </tr>
               <tr style={{ borderBottom: '1.5px solid #0f295b' }}>
                 <td style={{ padding: '4px 6px', borderRight: '1.5px solid #0f295b', color: '#0f295b', fontWeight: '800' }}>
-                  FATHER'S NAME
+                  FATHER&apos;S NAME
                 </td>
                 <td style={{ padding: '4px 6px', borderRight: '2px solid #0f295b', color: '#000000', fontWeight: '800', textTransform: 'uppercase' }}>
                   {data.fatherName || '—'}
@@ -261,7 +318,7 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
               </tr>
               <tr style={{ borderBottom: '1.5px solid #0f295b' }}>
                 <td style={{ padding: '4px 6px', borderRight: '1.5px solid #0f295b', color: '#0f295b', fontWeight: '800' }}>
-                  MOTHER'S NAME
+                  MOTHER&apos;S NAME
                 </td>
                 <td style={{ padding: '4px 6px', borderRight: '2px solid #0f295b', color: '#000000', fontWeight: '800', textTransform: 'uppercase' }}>
                   {data.motherName || '—'}
@@ -315,57 +372,10 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
                 >
                   SUBJECT
                 </th>
-                <th
-                  style={{
-                    width: '12%',
-                    padding: '6px 4px',
-                    color: '#d32f2f',
-                    fontSize: '13px',
-                    fontWeight: '900',
-                    textAlign: 'center',
-                    borderRight: '1.5px solid #0f295b',
-                  }}
-                >
-                  I
-                </th>
-                <th
-                  style={{
-                    width: '12%',
-                    padding: '6px 4px',
-                    color: '#d32f2f',
-                    fontSize: '13px',
-                    fontWeight: '900',
-                    textAlign: 'center',
-                    borderRight: '1.5px solid #0f295b',
-                  }}
-                >
-                  II
-                </th>
-                <th
-                  style={{
-                    width: '12%',
-                    padding: '6px 4px',
-                    color: '#d32f2f',
-                    fontSize: '13px',
-                    fontWeight: '900',
-                    textAlign: 'center',
-                    borderRight: '1.5px solid #0f295b',
-                  }}
-                >
-                  III
-                </th>
-                <th
-                  style={{
-                    width: '12%',
-                    padding: '6px 4px',
-                    color: '#d32f2f',
-                    fontSize: '13px',
-                    fontWeight: '900',
-                    textAlign: 'center',
-                  }}
-                >
-                  IV
-                </th>
+                <th style={{ width: '12%', padding: '6px 4px', color: '#d32f2f', fontSize: '13px', fontWeight: '900', textAlign: 'center', borderRight: '1.5px solid #0f295b' }}>I</th>
+                <th style={{ width: '12%', padding: '6px 4px', color: '#d32f2f', fontSize: '13px', fontWeight: '900', textAlign: 'center', borderRight: '1.5px solid #0f295b' }}>II</th>
+                <th style={{ width: '12%', padding: '6px 4px', color: '#d32f2f', fontSize: '13px', fontWeight: '900', textAlign: 'center', borderRight: '1.5px solid #0f295b' }}>III</th>
+                <th style={{ width: '12%', padding: '6px 4px', color: '#d32f2f', fontSize: '13px', fontWeight: '900', textAlign: 'center' }}>IV</th>
               </tr>
             </thead>
             <tbody>
@@ -378,12 +388,11 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
 
                     return (
                       <tr
-                        key={item}
+                        key={makePrePrimaryKey(group.category, item)}
                         style={{
                           borderBottom: isLastOverall ? 'none' : isLastInGroup ? '2px solid #0f295b' : '1px solid #0f295b',
                         }}
                       >
-                        {/* Category cell with rowspan for first item */}
                         {itemIdx === 0 && (
                           <td
                             rowSpan={group.items.length}
@@ -402,7 +411,6 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
                           </td>
                         )}
 
-                        {/* Sub-metric text */}
                         <td
                           style={{
                             width: '26%',
@@ -417,64 +425,27 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
                           {item}
                         </td>
 
-                        {/* Term 1 */}
-                        <td
-                          style={{
-                            padding: '2px 4px',
-                            textAlign: 'center',
-                            fontWeight: '900',
-                            color: '#d32f2f',
-                            fontSize: '12px',
-                            letterSpacing: '1px',
-                            borderRight: '1.5px solid #0f295b',
-                          }}
-                        >
-                          {getGrade(item, 'term1')}
-                        </td>
-
-                        {/* Term 2 */}
-                        <td
-                          style={{
-                            padding: '2px 4px',
-                            textAlign: 'center',
-                            fontWeight: '900',
-                            color: '#d32f2f',
-                            fontSize: '12px',
-                            letterSpacing: '1px',
-                            borderRight: '1.5px solid #0f295b',
-                          }}
-                        >
-                          {getGrade(item, 'term2')}
-                        </td>
-
-                        {/* Term 3 */}
-                        <td
-                          style={{
-                            padding: '2px 4px',
-                            textAlign: 'center',
-                            fontWeight: '900',
-                            color: '#d32f2f',
-                            fontSize: '12px',
-                            letterSpacing: '1px',
-                            borderRight: '1.5px solid #0f295b',
-                          }}
-                        >
-                          {getGrade(item, 'term3')}
-                        </td>
-
-                        {/* Term 4 */}
-                        <td
-                          style={{
-                            padding: '2px 4px',
-                            textAlign: 'center',
-                            fontWeight: '900',
-                            color: '#d32f2f',
-                            fontSize: '12px',
-                            letterSpacing: '1px',
-                          }}
-                        >
-                          {getGrade(item, 'term4')}
-                        </td>
+                        {(['term1', 'term2', 'term3', 'term4'] as const).map((term, tIdx) => {
+                          const cellVal = getGrade(group.category, item, term);
+                          const isDualCell = cellVal.includes('/');
+                          return (
+                            <td
+                              key={term}
+                              style={{
+                                padding: isDualCell ? '2px 2px' : '2px 4px',
+                                textAlign: 'center',
+                                fontWeight: '900',
+                                color: '#d32f2f',
+                                fontSize: isDualCell ? '9.5px' : '12px',
+                                letterSpacing: isDualCell ? '0px' : '1px',
+                                whiteSpace: 'nowrap',
+                                borderRight: tIdx < 3 ? '1.5px solid #0f295b' : undefined,
+                              }}
+                            >
+                              {cellVal}
+                            </td>
+                          );
+                        })}
                       </tr>
                     );
                   })}
@@ -484,7 +455,7 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
           </table>
         </div>
 
-        {/* 4. Bottom Summary Rows (Attendance, Remarks, Promotion) */}
+        {/* 4. Bottom Summary Rows (Attendance, Remarks, Dynamic Result Status) */}
         <div
           style={{
             border: '2px solid #0f295b',
@@ -493,7 +464,6 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
             fontWeight: '800',
           }}
         >
-          {/* Attendance */}
           <div
             style={{
               display: 'flex',
@@ -506,11 +476,12 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
             <span style={{ width: '130px', fontWeight: '900' }}>Attendance :-</span>
             <span style={{ color: '#000000', fontWeight: '800' }}>
               {data.attendance?.total ||
-                (data.attendance?.term1 ? `I: ${data.attendance.term1} | II: ${data.attendance.term2 || '—'} | III: ${data.attendance.term3 || '—'} | IV: ${data.attendance.term4 || '—'}` : '—')}
+                (data.attendance?.term1
+                  ? `I: ${data.attendance.term1} | II: ${data.attendance.term2 || '—'} | III: ${data.attendance.term3 || '—'} | IV: ${data.attendance.term4 || '—'}`
+                  : '—')}
             </span>
           </div>
 
-          {/* Teacher's Remark */}
           <div
             style={{
               display: 'flex',
@@ -528,7 +499,7 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
                 fontWeight: '900',
               }}
             >
-              Teacher's Remark
+              Teacher&apos;s Remark
             </span>
             <span
               style={{
@@ -543,7 +514,6 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
             </span>
           </div>
 
-          {/* Passed & Promoted */}
           <div
             style={{
               display: 'flex',
@@ -552,9 +522,15 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
               color: '#0f295b',
             }}
           >
-            <span style={{ width: '220px', fontWeight: '900' }}>Passed & Promoted to Class :-</span>
-            <span style={{ color: '#000000', fontWeight: '900', textTransform: 'uppercase' }}>
-              {data.passedAndPromotedToClass || '—'}
+            <span style={{ width: '220px', fontWeight: '900' }}>{resultBanner.label}</span>
+            <span
+              style={{
+                color: resultBanner.tone === 'detained' ? '#b91c1c' : '#000000',
+                fontWeight: '900',
+                textTransform: 'uppercase',
+              }}
+            >
+              {resultBanner.value || ''}
             </span>
           </div>
         </div>
@@ -570,31 +546,24 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
             fontSize: '10.5px',
           }}
         >
-          {/* Class Teacher */}
           <div style={{ flex: 1, padding: '0 4px' }}>
             <div style={{ borderBottom: '1.5px dashed #d32f2f', height: '24px', marginBottom: '4px' }} />
-            <div style={{ color: '#d32f2f', fontWeight: '900' }}>Class Teacher's</div>
+            <div style={{ color: '#d32f2f', fontWeight: '900' }}>Class Teacher&apos;s</div>
             <div style={{ color: '#d32f2f', fontWeight: '900' }}>Signature</div>
           </div>
-
-          {/* Checker */}
           <div style={{ flex: 1, padding: '0 4px' }}>
             <div style={{ borderBottom: '1.5px dashed #d32f2f', height: '24px', marginBottom: '4px' }} />
-            <div style={{ color: '#d32f2f', fontWeight: '900' }}>Checker's</div>
+            <div style={{ color: '#d32f2f', fontWeight: '900' }}>Checker&apos;s</div>
             <div style={{ color: '#d32f2f', fontWeight: '900' }}>Signature</div>
           </div>
-
-          {/* Principal */}
           <div style={{ flex: 1, padding: '0 4px' }}>
             <div style={{ borderBottom: '1.5px dashed #d32f2f', height: '24px', marginBottom: '4px' }} />
-            <div style={{ color: '#d32f2f', fontWeight: '900' }}>Principal's</div>
+            <div style={{ color: '#d32f2f', fontWeight: '900' }}>Principal&apos;s</div>
             <div style={{ color: '#d32f2f', fontWeight: '900' }}>Signature</div>
           </div>
-
-          {/* Parent/Guardian */}
           <div style={{ flex: 1, padding: '0 4px' }}>
             <div style={{ borderBottom: '1.5px dashed #d32f2f', height: '24px', marginBottom: '4px' }} />
-            <div style={{ color: '#d32f2f', fontWeight: '900' }}>Parent's/Guardian's</div>
+            <div style={{ color: '#d32f2f', fontWeight: '900' }}>Parent&apos;s/Guardian&apos;s</div>
             <div style={{ color: '#d32f2f', fontWeight: '900' }}>Signature</div>
           </div>
         </div>
@@ -625,26 +594,18 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
           }}
         >
           <div style={{ color: '#d32f2f', fontWeight: '900', width: '90px' }}>INDICATION:-</div>
-
-          {/* 4 Stars - BEST */}
           <div style={{ textAlign: 'center' }}>
             <div style={{ color: '#d32f2f', fontSize: '12px', letterSpacing: '1.5px' }}>****</div>
             <div style={{ color: '#000000', fontWeight: '900', fontSize: '9.5px' }}>BEST</div>
           </div>
-
-          {/* 3 Stars - BETTER */}
           <div style={{ textAlign: 'center' }}>
             <div style={{ color: '#d32f2f', fontSize: '12px', letterSpacing: '1.5px' }}>***</div>
             <div style={{ color: '#000000', fontWeight: '900', fontSize: '9.5px' }}>BETTER</div>
           </div>
-
-          {/* 2 Stars - GOOD */}
           <div style={{ textAlign: 'center' }}>
             <div style={{ color: '#d32f2f', fontSize: '12px', letterSpacing: '1.5px' }}>**</div>
             <div style={{ color: '#000000', fontWeight: '900', fontSize: '9.5px' }}>GOOD</div>
           </div>
-
-          {/* 1 Star - SPECIAL ATTENTION REQUIRED */}
           <div style={{ textAlign: 'center' }}>
             <div style={{ color: '#d32f2f', fontSize: '12px' }}>*</div>
             <div style={{ color: '#d32f2f', fontWeight: '900', fontSize: '9.5px' }}>
@@ -666,14 +627,7 @@ export function PrePrimaryReportCard({ data, className = '' }: PrePrimaryReportC
         }}
       >
         <div style={{ textAlign: 'left' }}>
-          <div
-            style={{
-              fontWeight: '900',
-              fontSize: '10px',
-              color: '#000000',
-              letterSpacing: '0.5px',
-            }}
-          >
+          <div style={{ fontWeight: '900', fontSize: '10px', color: '#000000', letterSpacing: '0.5px' }}>
             TOWN HALL PUBLIC HIGH SCHOOL
           </div>
           {data.traceCode && (

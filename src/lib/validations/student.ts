@@ -26,6 +26,7 @@ export const admissionSchema = z.object({
     .min(1, "Scholar Register Number is required")
     .transform((val) => normalizeSrNumber(val)),
   firstName: z.string().min(1, "First name is required"),
+  middleName: z.string().trim().optional().or(z.literal("")),
   lastName: z.string().min(1, "Last name is required"),
   dateOfBirth: z.string().min(1, "Date of birth is required"),
   gender: z.enum(["Male", "Female", "Other"]),

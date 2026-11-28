@@ -4,12 +4,20 @@
  * to the appropriate URL path.
  */
 
-export function getEnclosureUrl(path?: string | null): string {
-  if (!path || typeof path !== "string") {
+export interface EnclosureUrlOptions {
+  download?: boolean;
+  scope?: "temp";
+}
+
+export function getEnclosureUrl(
+  filePath?: string | null,
+  options?: EnclosureUrlOptions
+): string {
+  if (!filePath || typeof filePath !== "string") {
     return "";
   }
 
-  const trimmed = path.trim();
+  const trimmed = filePath.trim();
   if (!trimmed) {
     return "";
   }
@@ -24,17 +32,22 @@ export function getEnclosureUrl(path?: string | null): string {
     return trimmed;
   }
 
-  // If already formatted as enclosure API route
+  // Build base URL
+  let baseUrl: string;
   if (trimmed.startsWith("/api/enclosures/")) {
-    return trimmed;
+    baseUrl = trimmed;
+  } else if (trimmed.startsWith("/uploads/")) {
+    baseUrl = trimmed;
+  } else {
+    const cleanFilename = trimmed.replace(/^[\/\\]+/, "");
+    baseUrl = `/api/enclosures/${encodeURIComponent(cleanFilename)}`;
   }
 
-  // If static public /uploads/ prefix was stored
-  if (trimmed.startsWith("/uploads/")) {
-    return trimmed;
-  }
+  const params = new URLSearchParams();
+  if (options?.scope === "temp") params.set("scope", "temp");
+  if (options?.download) params.set("download", "1");
 
-  // If raw filename stored in DB (e.g. 1740000000000-photo.jpg)
-  const cleanFilename = trimmed.replace(/^[\/\\]+/, "");
-  return `/api/enclosures/${encodeURIComponent(cleanFilename)}`;
+  const qs = params.toString();
+  if (!qs) return baseUrl;
+  return baseUrl.includes("?") ? `${baseUrl}&${qs}` : `${baseUrl}?${qs}`;
 }

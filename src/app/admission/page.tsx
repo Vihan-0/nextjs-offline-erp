@@ -75,6 +75,16 @@ export default function AdmissionPage() {
     transferCertificate: null,
   });
 
+  // 4 Optional Miscellaneous Documents state
+  const [miscDocs, setMiscDocs] = useState<
+    Array<{ title: string; file: AttachedFile | null }>
+  >([
+    { title: "", file: null },
+    { title: "", file: null },
+    { title: "", file: null },
+    { title: "", file: null },
+  ]);
+
   // Hidden printable component reference
   const printRef = useRef<HTMLDivElement>(null);
   const handlePrint = useReactToPrint({
@@ -94,8 +104,8 @@ export default function AdmissionPage() {
     defaultValues: {
       nationality: "Indian",
       gender: "Male",
-      className: "CLASS I",
-      admissionClass: "CLASS I",
+      className: "Class 1",
+      admissionClass: "Class 1",
       sessionYear: "2026-2027",
       admissionSession: "2026-2027",
       admissionDate: new Date().toISOString().split("T")[0],
@@ -104,6 +114,9 @@ export default function AdmissionPage() {
 
   const [isSameAddress, setIsSameAddress] = useState(false);
   const currentAddressVal = watch("currentAddress");
+  const watchedClassName = watch("className");
+  const watchedSessionYear = watch("sessionYear");
+  const watchedAddress = watch("address");
 
   useEffect(() => {
     if (isSameAddress) {
@@ -111,6 +124,77 @@ export default function AdmissionPage() {
       setValue("address", currentAddressVal || ""); // Satisfy required field
     }
   }, [isSameAddress, currentAddressVal, setValue]);
+
+  useEffect(() => {
+    if (watchedClassName) {
+      setValue("admissionClass", watchedClassName);
+    }
+  }, [watchedClassName, setValue]);
+
+  useEffect(() => {
+    if (watchedSessionYear) {
+      setValue("admissionSession", watchedSessionYear);
+    }
+  }, [watchedSessionYear, setValue]);
+
+  useEffect(() => {
+    if (watchedAddress !== undefined) {
+      setValue("permanentAddress", watchedAddress || "");
+    }
+  }, [watchedAddress, setValue]);
+
+  const handleMiscTitleChange = (index: number, title: string) => {
+    setMiscDocs((prev) =>
+      prev.map((slot, i) => (i === index ? { ...slot, title } : slot))
+    );
+  };
+
+  const handleMiscFileSelect = (index: number, e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      setMessage({
+        type: "error",
+        text: `Miscellaneous Document ${index + 1} exceeds the 5MB file size limit.`,
+      });
+      e.target.value = "";
+      return;
+    }
+
+    let previewUrl: string | undefined = undefined;
+    if (file.type.startsWith("image/")) {
+      previewUrl = URL.createObjectURL(file);
+    }
+
+    setMiscDocs((prev) =>
+      prev.map((slot, i) => {
+        if (i !== index) return slot;
+        if (slot.file?.previewUrl) URL.revokeObjectURL(slot.file.previewUrl);
+        return {
+          ...slot,
+          file: {
+            file,
+            name: file.name,
+            size: formatBytes(file.size),
+            previewUrl,
+          },
+        };
+      })
+    );
+  };
+
+  const handleMiscFileRemove = (index: number) => {
+    setMiscDocs((prev) =>
+      prev.map((slot, i) => {
+        if (i !== index) return slot;
+        if (slot.file?.previewUrl) URL.revokeObjectURL(slot.file.previewUrl);
+        return { ...slot, file: null };
+      })
+    );
+    const input = document.querySelector(`input[name="miscDoc${index + 1}"]`) as HTMLInputElement;
+    if (input) input.value = "";
+  };
 
   const handleFileSelect = (
     key: "photo" | "fatherPhoto" | "motherPhoto" | "parentPanCard" | "birthCertificate" | "aadharCard" | "transferCertificate",
@@ -192,6 +276,17 @@ export default function AdmissionPage() {
         formData.append("transferCertificate", attachedFiles.transferCertificate.file);
       }
 
+      // Append up to 4 optional miscellaneous documents & titles
+      miscDocs.forEach((slot, idx) => {
+        const slotNum = idx + 1;
+        if (slot.title.trim()) {
+          formData.append(`miscDoc${slotNum}Title`, slot.title.trim());
+        }
+        if (slot.file?.file) {
+          formData.append(`miscDoc${slotNum}`, slot.file.file);
+        }
+      });
+
       const result = await createStudentAction(formData);
 
       if (result.success && result.data) {
@@ -208,6 +303,12 @@ export default function AdmissionPage() {
           aadharCard: null,
           transferCertificate: null,
         });
+        setMiscDocs([
+          { title: "", file: null },
+          { title: "", file: null },
+          { title: "", file: null },
+          { title: "", file: null },
+        ]);
       } else {
         setMessage({
           type: "error",
@@ -475,9 +576,23 @@ export default function AdmissionPage() {
                   {...register("firstName")}
                   className="w-full rounded-lg border px-3 py-2 text-sm uppercase focus:outline-none focus:ring-2 focus:ring-blue-500"
                   style={{ backgroundColor: "#ffffff", borderColor: "#cbd5e1", color: "#0f172a" }}
-                  placeholder="e.g. NARUTO"
+                  placeholder="e.g. AARAV"
                 />
                 {errors.firstName && <p className="text-red-500 text-xs mt-1">{errors.firstName.message}</p>}
+              </div>
+
+              {/* Middle Name (Optional) */}
+              <div>
+                <label className="block text-xs font-bold mb-1" style={{ color: "#334155" }}>
+                  Middle Name <span className="font-normal text-slate-400">(Optional)</span>
+                </label>
+                <input
+                  {...register("middleName")}
+                  className="w-full rounded-lg border px-3 py-2 text-sm uppercase focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  style={{ backgroundColor: "#ffffff", borderColor: "#cbd5e1", color: "#0f172a" }}
+                  placeholder="e.g. KUMAR"
+                />
+                {errors.middleName && <p className="text-red-500 text-xs mt-1">{errors.middleName.message}</p>}
               </div>
 
               {/* Last Name */}
@@ -489,7 +604,7 @@ export default function AdmissionPage() {
                   {...register("lastName")}
                   className="w-full rounded-lg border px-3 py-2 text-sm uppercase focus:outline-none focus:ring-2 focus:ring-blue-500"
                   style={{ backgroundColor: "#ffffff", borderColor: "#cbd5e1", color: "#0f172a" }}
-                  placeholder="e.g. UZUMAKI"
+                  placeholder="e.g. SHARMA"
                 />
                 {errors.lastName && <p className="text-red-500 text-xs mt-1">{errors.lastName.message}</p>}
               </div>
@@ -657,9 +772,6 @@ export default function AdmissionPage() {
                   className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                   style={{ backgroundColor: "#ffffff", borderColor: "#cbd5e1", color: "#0f172a" }}
                 />
-                {/* Hidden fields to guarantee admissionClass & admissionSession match */}
-                <input type="hidden" {...register("admissionClass")} value={watch("className")} />
-                <input type="hidden" {...register("admissionSession")} value={watch("sessionYear")} />
               </div>
 
               {/* Medical notes */}
@@ -900,7 +1012,6 @@ export default function AdmissionPage() {
                     style={{ borderColor: "#cbd5e1", color: "#0f172a" }}
                     placeholder="Full permanent address with city, district and pin code..."
                   />
-                  <input type="hidden" {...register("permanentAddress")} value={watch("address")} />
                   {errors.address && <p className="text-red-500 text-xs mt-1">{errors.address.message}</p>}
                 </div>
               </div>
@@ -1352,6 +1463,107 @@ export default function AdmissionPage() {
               </div>
 
             </div>
+
+            {/* Miscellaneous Documents (Optional — Up to 4 Files) */}
+            <div className="mt-8 pt-6 border-t" style={{ borderColor: "#e2e8f0" }}>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-4">
+                <div>
+                  <h3 className="text-sm font-black" style={{ color: "#0f172a" }}>
+                    Miscellaneous Documents <span className="font-semibold text-slate-500">(Optional — Up to 4 Files)</span>
+                  </h3>
+                  <p className="text-xs" style={{ color: "#64748b" }}>
+                    Attach additional proofs such as Caste Certificate, Income Certificate, Previous Marksheet, or Medical Report (PDF, JPG, PNG — Max 5MB each).
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {miscDocs.map((slot, idx) => {
+                  const slotNum = idx + 1;
+                  const attached = slot.file;
+                  return (
+                    <div
+                      key={slotNum}
+                      className="rounded-2xl border-2 p-4 space-y-3 transition-all"
+                      style={{
+                        backgroundColor: attached ? "#ecfdf5" : "#f8fafc",
+                        borderColor: attached ? "#10b981" : "#cbd5e1",
+                        borderStyle: attached ? "solid" : "dashed",
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-black uppercase tracking-wider" style={{ color: "#0f2e60" }}>
+                          Miscellaneous Document {slotNum}
+                        </span>
+                        {attached && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Attached
+                          </span>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold mb-1" style={{ color: "#475569" }}>
+                          Document Title / Label
+                        </label>
+                        <input
+                          type="text"
+                          value={slot.title}
+                          onChange={(e) => handleMiscTitleChange(idx, e.target.value)}
+                          placeholder={`e.g. Caste Certificate / Income Proof / Marksheet`}
+                          className="w-full rounded-lg border px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          style={{ backgroundColor: "#ffffff", borderColor: "#cbd5e1", color: "#0f172a" }}
+                        />
+                      </div>
+
+                      {attached ? (
+                        <div className="flex items-center justify-between gap-3 bg-white/80 rounded-xl p-2.5 border border-emerald-200">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {attached.previewUrl ? (
+                              <Image
+                                src={attached.previewUrl}
+                                alt={slot.title || `Misc Doc ${slotNum}`}
+                                width={40}
+                                height={40}
+                                className="w-10 h-10 rounded-lg object-cover border border-emerald-300 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                                <FileCheck className="w-5 h-5" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-800 truncate">{attached.name}</p>
+                              <span className="text-[10px] text-slate-500 font-mono">{attached.size}</span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleMiscFileRemove(idx)}
+                            className="text-xs font-bold text-red-600 hover:text-red-800 flex items-center gap-1 cursor-pointer shrink-0 px-2 py-1 rounded-lg hover:bg-red-50"
+                          >
+                            <X className="w-3.5 h-3.5" /> Remove
+                          </button>
+                        </div>
+                      ) : (
+                        <label className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-dashed border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold cursor-pointer transition-colors" style={{ color: "#0f2e60" }}>
+                          <UploadCloud className="w-4 h-4 text-slate-500" />
+                          <span>Choose File (PDF, JPG, PNG • Max 5MB)</span>
+                          <input
+                            type="file"
+                            name={`miscDoc${slotNum}`}
+                            accept=".pdf,image/*"
+                            onChange={(e) => handleMiscFileSelect(idx, e)}
+                            className="hidden"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </section>
 
           {/* Action Buttons */}
@@ -1372,6 +1584,12 @@ export default function AdmissionPage() {
                   aadharCard: null,
                   transferCertificate: null,
                 });
+                setMiscDocs([
+                  { title: "", file: null },
+                  { title: "", file: null },
+                  { title: "", file: null },
+                  { title: "", file: null },
+                ]);
               }}
               className="px-5 py-2.5 text-xs font-bold rounded-xl border transition-colors hover:bg-slate-50 cursor-pointer"
               style={{ borderColor: "#cbd5e1", color: "#475569" }}

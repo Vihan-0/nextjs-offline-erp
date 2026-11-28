@@ -1,6 +1,6 @@
 import React from "react";
 import Link from "next/link";
-import prisma from "@/lib/prisma";
+import { getTCRegisterDashboardData } from "@/actions/tcActions";
 import { TCRegisterClient } from "@/components/tc/TCRegisterClient";
 import {
   ArrowLeft,
@@ -8,40 +8,19 @@ import {
   Users,
   CheckCircle2,
   Clock,
-  ArchiveX,
+  Ban,
 } from "lucide-react";
 
+export const dynamic = "force-dynamic";
+
 export const metadata = {
-  title: "TC Folder / Passed Students Register | School ERP",
-  description: "Transfer Certificate Archive and Passed Students Record — issue TCs, track receiver details, and manage the passed students register.",
+  title: "TC Folder / Passed Students Register | Town Hall Public High School",
+  description:
+    "Transfer Certificate Archive and Passed Students Record — issue TCs with live fee dues verification, upload scanned copies, track receiver acknowledgements, and manage Director cancellations.",
 };
 
 export default async function TCRegisterPage() {
-  // Fetch all TC records with student data
-  const tcRecords = await prisma.transferCertificateRecord.findMany({
-    include: {
-      student: {
-        select: { srNumber: true, firstName: true, lastName: true, photoPath: true, generalRemark: true },
-      },
-    },
-    orderBy: { createdAt: "desc" },
-  });
-
-  // Fetch students NOT YET in TC register (for "Issue New TC" dropdown)
-  const studentsWithTC = new Set(tcRecords.map((r) => r.studentSrNumber));
-  const allStudents = await prisma.student.findMany({
-    select: {
-      srNumber: true, firstName: true, lastName: true,
-      academicSessions: { orderBy: { createdAt: "desc" }, take: 1 },
-      parents: { where: { relationType: "Father" }, take: 1 },
-    },
-    orderBy: { createdAt: "desc" },
-  });
-
-  // Stats
-  const totalIssued = tcRecords.length;
-  const signed = tcRecords.filter((r) => r.receiptSignatureStatus === "SIGNED").length;
-  const pending = tcRecords.filter((r) => r.receiptSignatureStatus === "PENDING_COLLECTION").length;
+  const { tcRecords, eligibleStudents, stats, isDirector } = await getTCRegisterDashboardData();
 
   return (
     <div className="min-h-screen bg-zinc-950 font-sans text-zinc-100 pb-20">
@@ -72,22 +51,54 @@ export default async function TCRegisterPage() {
               </div>
               <div>
                 <h1 className="text-2xl font-bold text-zinc-100 font-serif">TC Folder</h1>
-                <p className="text-xs text-zinc-500">Passed Students Archive & Transfer Certificate Register</p>
+                <p className="text-xs text-zinc-500">
+                  Passed Students Archive, Live Fee-Clearance Gate &amp; Transfer Certificate Register
+                </p>
               </div>
             </div>
           </div>
+          {stats.totalCancelled > 0 && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold px-3 py-1.5 rounded-xl bg-zinc-900 text-zinc-400 border border-zinc-800">
+              <Ban className="w-3.5 h-3.5 text-zinc-500" />
+              {stats.totalCancelled} Cancelled / Re-Admitted in Archive
+            </span>
+          )}
         </div>
 
         {/* Stats row */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           {[
-            { label: "Total TCs Issued", value: totalIssued, icon: FileText, color: "text-red-400", bg: "bg-red-950/40 border-red-800/60" },
-            { label: "Signed & Collected", value: signed, icon: CheckCircle2, color: "text-emerald-400", bg: "bg-emerald-950/40 border-emerald-800/60" },
-            { label: "Pending Collection", value: pending, icon: Clock, color: "text-amber-400", bg: "bg-amber-950/40 border-amber-800/60" },
-            { label: "Total Students", value: allStudents.length, icon: Users, color: "text-blue-400", bg: "bg-blue-950/40 border-blue-800/60" },
+            {
+              label: "Active TCs Issued",
+              value: stats.totalIssuedActive,
+              icon: FileText,
+              color: "text-red-400",
+              bg: "bg-red-950/40 border-red-800/60",
+            },
+            {
+              label: "Signed & Collected",
+              value: stats.signed,
+              icon: CheckCircle2,
+              color: "text-emerald-400",
+              bg: "bg-emerald-950/40 border-emerald-800/60",
+            },
+            {
+              label: "Pending Collection",
+              value: stats.pendingCollection,
+              icon: Clock,
+              color: "text-amber-400",
+              bg: "bg-amber-950/40 border-amber-800/60",
+            },
+            {
+              label: "Eligible Active Scholars",
+              value: stats.eligibleActiveStudents,
+              icon: Users,
+              color: "text-blue-400",
+              bg: "bg-blue-950/40 border-blue-800/60",
+            },
           ].map((stat) => (
             <div key={stat.label} className={`rounded-2xl border ${stat.bg} p-4 flex items-center gap-3`}>
-              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${stat.bg} border ${stat.bg.replace("40", "60")}`}>
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${stat.bg}`}>
                 <stat.icon className={`w-4.5 h-4.5 ${stat.color}`} />
               </div>
               <div>
@@ -101,8 +112,8 @@ export default async function TCRegisterPage() {
         {/* Main interactive client */}
         <TCRegisterClient
           tcRecords={tcRecords}
-          allStudents={allStudents}
-          studentsWithTC={Array.from(studentsWithTC)}
+          eligibleStudents={eligibleStudents}
+          isDirector={isDirector}
         />
       </main>
     </div>

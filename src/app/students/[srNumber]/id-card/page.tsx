@@ -4,9 +4,12 @@ import { notFound } from "next/navigation";
 import prisma from "@/lib/prisma";
 import { getEnclosureUrl } from "@/lib/enclosures";
 import { parseSessionStartYear } from "@/lib/classHierarchy";
+import { formatStudentFullName } from "@/lib/studentName";
 import { StudentIDCardClient } from "@/components/documents/StudentIDCardClient";
 import { type StudentIDCardData } from "@/components/documents/StudentIDCard";
 import { AlertCircle, ArrowLeft, PlusCircle } from "lucide-react";
+
+export const dynamic = "force-dynamic";
 
 interface PageProps {
   params: Promise<{
@@ -125,7 +128,7 @@ export default async function StudentIDCardPage({ params }: PageProps) {
 
   const cardData: StudentIDCardData = {
     srNumber: student.srNumber,
-    fullName: `${student.firstName} ${student.lastName}`.trim(),
+    fullName: formatStudentFullName(student.firstName, student.middleName, student.lastName),
     fatherName,
     motherName,
     dateOfBirth: formatDateOfBirth(student.dateOfBirth),

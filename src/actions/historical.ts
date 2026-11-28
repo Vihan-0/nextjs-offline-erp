@@ -123,19 +123,20 @@ export async function stageHistoricalSessionAction(
             data: updateData,
           });
         }
+      });
 
-        await recordAuditLogAction({
-          actionType: "HISTORICAL_SESSION_ADDED",
-          studentSrNumber,
-          prefix: "HSA",
-          details: {
-            addedBy: "Director (Executive Key)",
-            sessionYear,
-            className: canonicalClass,
-            generatedCount: sessionsToCreate.length,
-            timestamp: new Date().toISOString(),
-          },
-        });
+      // Record audit log outside transaction to avoid SQLite write-lock deadlocks
+      await recordAuditLogAction({
+        actionType: "HISTORICAL_SESSION_ADDED",
+        studentSrNumber,
+        prefix: "HSA",
+        details: {
+          addedBy: "Director (Executive Key)",
+          sessionYear,
+          className: canonicalClass,
+          generatedCount: sessionsToCreate.length,
+          timestamp: new Date().toISOString(),
+        },
       });
 
       revalidatePath(`/students/${encodeURIComponent(studentSrNumber)}`);
@@ -163,28 +164,27 @@ export async function stageHistoricalSessionAction(
       sessionsToCreate,
     });
 
-    await prisma.$transaction(async (tx) => {
-      const request = await tx.studentEditRequest.create({
-        data: {
-          studentSrNumber,
-          proposedData,
-          status: "PENDING",
-          submittedBy: "Staff Member",
-        },
-      });
-
-      await recordAuditLogAction({
-        actionType: "EDIT_REQUEST_SUBMITTED",
+    const request = await prisma.studentEditRequest.create({
+      data: {
         studentSrNumber,
-        prefix: "ESTG",
-        details: {
-          requestId: request.id,
-          editType: "ADD_HISTORICAL_SESSION",
-          sessionYear,
-          className,
-          status: "PENDING_DIRECTOR_APPROVAL",
-        },
-      });
+        changeType: "ADD_HISTORICAL_SESSION",
+        proposedData,
+        status: "PENDING",
+        submittedBy: "Staff Member",
+      },
+    });
+
+    await recordAuditLogAction({
+      actionType: "EDIT_REQUEST_SUBMITTED",
+      studentSrNumber,
+      prefix: "ESTG",
+      details: {
+        requestId: request.id,
+        editType: "ADD_HISTORICAL_SESSION",
+        sessionYear,
+        className,
+        status: "PENDING_DIRECTOR_APPROVAL",
+      },
     });
 
     revalidatePath(`/students/${encodeURIComponent(studentSrNumber)}`);

@@ -144,6 +144,7 @@ export async function loginDirector(input: string | FormData): Promise<AuthActio
     });
 
     revalidatePath("/director-dashboard");
+    revalidatePath("/approvals");
     revalidatePath("/login");
 
     return {
@@ -168,6 +169,7 @@ export async function logoutDirector(): Promise<{ success: boolean }> {
     cookieStore.delete(COOKIE_NAME);
 
     revalidatePath("/director-dashboard");
+    revalidatePath("/approvals");
     revalidatePath("/login");
     revalidatePath("/");
 

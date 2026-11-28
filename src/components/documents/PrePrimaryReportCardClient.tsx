@@ -1,22 +1,13 @@
 "use client";
 
 import React, { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useReactToPrint } from "react-to-print";
 import Link from "next/link";
 import {
   Printer,
   ArrowLeft,
-  ZoomIn,
-  ZoomOut,
-  RotateCcw,
-  User,
-  Share2,
-  Check,
-  Building2,
   Sparkles,
-  FileCheck2,
-  Calendar,
-  GraduationCap,
   Home,
   Sliders,
   ChevronDown,
@@ -30,8 +21,14 @@ import {
   PrePrimaryReportCard,
   type PrePrimaryReportCardData,
   PRE_PRIMARY_CURRICULUM,
+  makePrePrimaryKey,
 } from "./PrePrimaryReportCard";
 import { saveReportCardOverrideAction } from "@/actions/saveAccumulativeMarks";
+import {
+  getPrePrimaryDualLabels,
+  parseDualValue,
+  formatDualValue,
+} from "@/lib/dualGrade";
 
 interface PrePrimaryReportCardClientProps {
   student: PrePrimaryReportCardData;
@@ -40,26 +37,26 @@ interface PrePrimaryReportCardClientProps {
 export function PrePrimaryReportCardClient({
   student: initialStudent,
 }: PrePrimaryReportCardClientProps) {
+  const router = useRouter();
   const [studentData, setStudentData] = useState<PrePrimaryReportCardData>(initialStudent);
-  const [scale, setScale] = useState<number>(0.95);
-  const [copied, setCopied] = useState(false);
+  const [scale] = useState<number>(0.95);
 
-  // Auto-open editor if any assessment grade is missing (so staff immediately see the editable panel)
   const hasMissingGrades = React.useMemo(() => {
     if (!initialStudent.assessments || Object.keys(initialStudent.assessments).length === 0) return true;
-    return Object.values(initialStudent.assessments).some(
-      (g) => !g || (!g.term1 && !g.term2 && !g.term3 && !g.term4)
+    return PRE_PRIMARY_CURRICULUM.some((cat) =>
+      cat.items.some((item) => {
+        const g = initialStudent.assessments?.[makePrePrimaryKey(cat.category, item)];
+        return !g || (!g.term1 && !g.term2 && !g.term3 && !g.term4);
+      })
     );
   }, [initialStudent]);
   const [isEditorOpen, setIsEditorOpen] = useState(hasMissingGrades);
 
-  // Persistence & Maker-Checker State
   const [isSaving, setIsSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<{ success: boolean; message: string } | null>(null);
 
   const printRef = useRef<HTMLDivElement>(null);
 
-  // A4 Portrait Print Handler
   const handlePrint = useReactToPrint({
     contentRef: printRef,
     documentTitle: `Pre_Primary_Report_Card_${studentData.srNumber}_${studentData.studentName.replace(/\s+/g, "_")}`,
@@ -88,40 +85,46 @@ export function PrePrimaryReportCardClient({
     `,
   });
 
-  const handleCopy = async () => {
-    const text = `Pre-Primary Progress Report: ${studentData.studentName} (S.R. No: ${studentData.srNumber}, Class: ${studentData.classAndSection}, DoB: ${studentData.dateOfBirth})`;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Fallback
-    }
+  const handleBulkStars = (stars: string) => {
+    const updated: Record<string, { term1: string; term2: string; term3: string; term4: string }> = {};
+    PRE_PRIMARY_CURRICULUM.forEach((cat) => {
+      cat.items.forEach((item) => {
+        const key = makePrePrimaryKey(cat.category, item);
+        const isDual = Boolean(getPrePrimaryDualLabels(item));
+        const val = stars && isDual ? formatDualValue(stars, stars) : stars;
+        updated[key] = { term1: val, term2: val, term3: val, term4: val };
+      });
+    });
+    setStudentData((prev) => ({ ...prev, assessments: updated }));
   };
 
-  // Grade update helpers
-  const handleGradeChange = (
-    key: string,
+  const handleDualStarChange = (
+    nsKey: string,
     term: "term1" | "term2" | "term3" | "term4",
-    value: string
+    side: "left" | "right",
+    newPartVal: string
   ) => {
     setStudentData((prev) => {
       const current = prev.assessments || {};
-      const row = current[key] || {};
+      const row = current[nsKey] || {};
+      const [existingLeft, existingRight] = parseDualValue(row[term]);
+      const nextVal =
+        side === "left"
+          ? formatDualValue(newPartVal, existingRight)
+          : formatDualValue(existingLeft, newPartVal);
       return {
         ...prev,
         assessments: {
           ...current,
-          [key]: {
+          [nsKey]: {
             ...row,
-            [term]: value,
+            [term]: nextVal,
           },
         },
       };
     });
   };
 
-  // Save changes to database and request Director Maker-Checker Sign-off
   const handleSaveToDatabase = async () => {
     setIsSaving(true);
     setSaveStatus(null);
@@ -129,19 +132,21 @@ export function PrePrimaryReportCardClient({
     try {
       const result = await saveReportCardOverrideAction({
         srNumber: studentData.srNumber,
-        className: studentData.classAndSection.split("-")[0].trim() || "PRE - PRIMARY",
+        className: studentData.rawClassName || studentData.classAndSection || "Nursery - PP3",
         sessionYear: studentData.sessionYear || "2026-2027",
         grades: studentData.assessments,
         attendanceAnnual: studentData.attendance?.total || "",
-        teacherRemark: studentData.teacherRemark,
-        passedAndPromotedToClass: studentData.passedAndPromotedToClass,
+        teacherRemark: studentData.teacherRemark || "",
+        resultStatus: studentData.resultStatus,
+        promotedToClass: studentData.promotedToClass ?? studentData.passedAndPromotedToClass ?? "",
       });
 
       if (result.success) {
         setSaveStatus({
           success: true,
-          message: result.message || "Pre-Primary report card saved and submitted to Director's clearance queue.",
+          message: result.message || "Pre-Primary report card saved to database.",
         });
+        router.refresh();
       } else {
         setSaveStatus({
           success: false,
@@ -160,15 +165,12 @@ export function PrePrimaryReportCardClient({
 
   return (
     <div className="min-h-screen bg-stone-900 flex flex-col font-sans text-stone-100 pb-16">
-      {/* Top Application Bar */}
       <header className="sticky top-0 z-30 bg-stone-950/90 backdrop-blur-md border-b border-stone-800 shadow-md no-print">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-          {/* Left: Back & Title */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <Link
               href="/"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-stone-300 bg-stone-900 hover:bg-stone-800 transition-colors shrink-0 border border-stone-800"
-              title="Return to Home Dashboard"
             >
               <Home className="w-3.5 h-3.5 text-stone-400" />
               <span className="hidden sm:inline">Home</span>
@@ -176,7 +178,6 @@ export function PrePrimaryReportCardClient({
             <Link
               href={`/students/${encodeURIComponent(studentData.srNumber)}`}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-stone-300 bg-stone-900 hover:bg-stone-800 transition-colors shrink-0 border border-stone-800"
-              title="Return to Student Profile"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Profile</span>
@@ -193,9 +194,7 @@ export function PrePrimaryReportCardClient({
             </div>
           </div>
 
-          {/* Right: Actions */}
           <div className="flex items-center gap-2 shrink-0">
-            {/* Live Editor Toggle */}
             <button
               onClick={() => setIsEditorOpen(!isEditorOpen)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
@@ -209,12 +208,10 @@ export function PrePrimaryReportCardClient({
               {isEditorOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
 
-            {/* Save & Submit for Director Sign-Off */}
             <button
               onClick={handleSaveToDatabase}
               disabled={isSaving}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl shadow-md transition-all cursor-pointer disabled:opacity-50 border border-emerald-600"
-              title="Save changes to SQLite & queue for Director Maker-Checker Sign-off"
             >
               {isSaving ? (
                 <>
@@ -224,12 +221,11 @@ export function PrePrimaryReportCardClient({
               ) : (
                 <>
                   <Save className="w-3.5 h-3.5" />
-                  <span>Save & Submit</span>
+                  <span>Save &amp; Submit</span>
                 </>
               )}
             </button>
 
-            {/* Print Button */}
             <button
               onClick={() => handlePrint()}
               className="inline-flex items-center gap-2 px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold bg-[#0f2e60] hover:bg-[#1a3e7a] text-white shadow-md hover:shadow-lg transition-all cursor-pointer border border-blue-800"
@@ -241,7 +237,6 @@ export function PrePrimaryReportCardClient({
         </div>
       </header>
 
-      {/* Governance & Save Feedback Banner */}
       {saveStatus && (
         <div
           className={`max-w-7xl mx-auto w-full mt-4 px-4 py-3 rounded-2xl text-xs font-bold flex items-center justify-between border no-print ${
@@ -268,7 +263,6 @@ export function PrePrimaryReportCardClient({
         </div>
       )}
 
-      {/* Collapsible Live Editor Drawer */}
       {isEditorOpen && (
         <div className="bg-stone-950 border-b border-stone-800 p-5 shadow-xl animate-in slide-in-from-top-2 duration-200 no-print text-stone-100">
           <div className="max-w-7xl mx-auto space-y-4 text-xs">
@@ -276,82 +270,36 @@ export function PrePrimaryReportCardClient({
               <div>
                 <h3 className="text-sm font-bold text-rose-300 flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-amber-400" />
-                  Pre-Primary Performance & Remarks Editor (Maker-Checker Enabled)
+                  Pre-Primary Performance &amp; Remarks Editor
                 </h3>
                 <p className="text-xs text-stone-400">
-                  Update stars, remarks, attendance, and promotion status. Changes save to SQLite and queue for Director clearance.
+                  Update star ratings, remarks, attendance, and result status. English, Hindi, Maths, and EVS sub-metrics are independently stored.
                 </p>
               </div>
             </div>
 
-            {/* Quick Fill Helpers */}
             <div className="flex items-center justify-between gap-3 border-b border-stone-800 pb-3 flex-wrap">
               <span className="text-xs font-semibold text-stone-400">Quick Fill All Metrics:</span>
               <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const updated: Record<string, { term1: string; term2: string; term3: string; term4: string }> = {};
-                    PRE_PRIMARY_CURRICULUM.forEach((cat) => {
-                      cat.items.forEach((item) => {
-                        updated[item] = { term1: "****", term2: "****", term3: "****", term4: "****" };
-                      });
-                    });
-                    setStudentData((prev) => ({ ...prev, assessments: updated }));
-                  }}
-                  className="px-2.5 py-1 bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 text-xs font-bold rounded-lg border border-emerald-800/60 transition-colors cursor-pointer"
-                >
+                <button type="button" onClick={() => handleBulkStars("****")} className="px-2.5 py-1 bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 text-xs font-bold rounded-lg border border-emerald-800/60 transition-colors cursor-pointer">
                   ★★★★ (4 Stars)
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const updated: Record<string, { term1: string; term2: string; term3: string; term4: string }> = {};
-                    PRE_PRIMARY_CURRICULUM.forEach((cat) => {
-                      cat.items.forEach((item) => {
-                        updated[item] = { term1: "***", term2: "***", term3: "***", term4: "***" };
-                      });
-                    });
-                    setStudentData((prev) => ({ ...prev, assessments: updated }));
-                  }}
-                  className="px-2.5 py-1 bg-blue-950/60 hover:bg-blue-900/60 text-blue-300 text-xs font-bold rounded-lg border border-blue-800/60 transition-colors cursor-pointer"
-                >
+                <button type="button" onClick={() => handleBulkStars("***")} className="px-2.5 py-1 bg-blue-950/60 hover:bg-blue-900/60 text-blue-300 text-xs font-bold rounded-lg border border-blue-800/60 transition-colors cursor-pointer">
                   ★★★ (3 Stars)
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const updated: Record<string, { term1: string; term2: string; term3: string; term4: string }> = {};
-                    PRE_PRIMARY_CURRICULUM.forEach((cat) => {
-                      cat.items.forEach((item) => {
-                        updated[item] = { term1: "**", term2: "**", term3: "**", term4: "**" };
-                      });
-                    });
-                    setStudentData((prev) => ({ ...prev, assessments: updated }));
-                  }}
-                  className="px-2.5 py-1 bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 text-xs font-bold rounded-lg border border-amber-800/60 transition-colors cursor-pointer"
-                >
+                <button type="button" onClick={() => handleBulkStars("**")} className="px-2.5 py-1 bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 text-xs font-bold rounded-lg border border-amber-800/60 transition-colors cursor-pointer">
                   ★★ (2 Stars)
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const updated: Record<string, { term1: string; term2: string; term3: string; term4: string }> = {};
-                    PRE_PRIMARY_CURRICULUM.forEach((cat) => {
-                      cat.items.forEach((item) => {
-                        updated[item] = { term1: "*", term2: "*", term3: "*", term4: "*" };
-                      });
-                    });
-                    setStudentData((prev) => ({ ...prev, assessments: updated }));
-                  }}
-                  className="px-2.5 py-1 bg-rose-950/60 hover:bg-rose-900/60 text-rose-300 text-xs font-bold rounded-lg border border-rose-800/60 transition-colors cursor-pointer"
-                >
+                <button type="button" onClick={() => handleBulkStars("*")} className="px-2.5 py-1 bg-rose-950/60 hover:bg-rose-900/60 text-rose-300 text-xs font-bold rounded-lg border border-rose-800/60 transition-colors cursor-pointer">
                   ★ (1 Star)
+                </button>
+                <button type="button" onClick={() => handleBulkStars("")} className="px-2.5 py-1 bg-stone-900 hover:bg-stone-800 text-stone-400 text-xs font-bold rounded-lg border border-stone-700 transition-colors cursor-pointer">
+                  Clear All
                 </button>
               </div>
             </div>
 
-            {/* Individual Curriculum Domain Evaluator */}
+            {/* Individual Curriculum Domain Evaluator (Namespaced Keys!) */}
             <div className="border border-stone-800 rounded-2xl bg-stone-900/60 p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-stone-800 pb-2">
                 <h4 className="font-bold text-rose-300 uppercase tracking-wider text-xs">
@@ -368,48 +316,89 @@ export function PrePrimaryReportCardClient({
                     </h5>
                     <div className="space-y-2">
                       {cat.items.map((item) => {
-                        const g = studentData.assessments?.[item] || {};
+                        const nsKey = makePrePrimaryKey(cat.category, item);
+                        const g = studentData.assessments?.[nsKey] || {};
+                        const dual = getPrePrimaryDualLabels(item);
                         return (
-                          <div key={item} className="space-y-1">
+                          <div key={nsKey} className="space-y-1">
                             <span className="block text-[10.5px] font-medium text-stone-300 truncate" title={item}>
                               {item}
                             </span>
-                            <div className="grid grid-cols-4 gap-1">
-                              {(["term1", "term2", "term3", "term4"] as const).map((term, idx) => (
-                                <select
-                                  key={term}
-                                  value={g[term] || "****"}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setStudentData((prev) => {
-                                      const current = prev.assessments || {};
-                                      const row = current[item] || {};
-                                      return {
-                                        ...prev,
-                                        assessments: {
-                                          ...current,
-                                          [item]: {
-                                            ...row,
-                                            [term]: val,
+                            {dual ? (
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                                {(["term1", "term2", "term3", "term4"] as const).map((term, idx) => {
+                                  const [leftVal, rightVal] = parseDualValue(g[term]);
+                                  return (
+                                    <div
+                                      key={term}
+                                      className="flex items-center gap-0.5 bg-stone-900/70 border border-stone-800 rounded px-0.5 py-0.5"
+                                    >
+                                      <select
+                                        value={leftVal}
+                                        onChange={(e) => handleDualStarChange(nsKey, term, "left", e.target.value)}
+                                        className="w-1/2 bg-stone-900 text-amber-300 font-bold rounded px-0 py-0.5 text-center text-[9.5px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                        title={`${dual.left} — Term ${idx + 1}`}
+                                        aria-label={`${cat.category} ${dual.left} Term ${idx + 1}`}
+                                      >
+                                        <option value="">—</option>
+                                        <option value="****">★★★★</option>
+                                        <option value="***">★★★</option>
+                                        <option value="**">★★</option>
+                                        <option value="*">★</option>
+                                      </select>
+                                      <span className="text-stone-500 font-bold text-[10px] select-none">/</span>
+                                      <select
+                                        value={rightVal}
+                                        onChange={(e) => handleDualStarChange(nsKey, term, "right", e.target.value)}
+                                        className="w-1/2 bg-stone-900 text-amber-300 font-bold rounded px-0 py-0.5 text-center text-[9.5px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                        title={`${dual.right} — Term ${idx + 1}`}
+                                        aria-label={`${cat.category} ${dual.right} Term ${idx + 1}`}
+                                      >
+                                        <option value="">—</option>
+                                        <option value="****">★★★★</option>
+                                        <option value="***">★★★</option>
+                                        <option value="**">★★</option>
+                                        <option value="*">★</option>
+                                      </select>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-4 gap-1">
+                                {(["term1", "term2", "term3", "term4"] as const).map((term, idx) => (
+                                  <select
+                                    key={term}
+                                    value={g[term] || ""}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setStudentData((prev) => {
+                                        const current = prev.assessments || {};
+                                        const row = current[nsKey] || {};
+                                        return {
+                                          ...prev,
+                                          assessments: {
+                                            ...current,
+                                            [nsKey]: {
+                                              ...row,
+                                              [term]: val,
+                                            },
                                           },
-                                        },
-                                      };
-                                    });
-                                  }}
-                                  className="bg-stone-900 border border-stone-700 text-amber-300 font-bold rounded px-0.5 py-0.5 text-center text-[10px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
-                                  title={`Term ${idx + 1}`}
-                                >
-                                  <option value="****">★★★★</option>
-                                  <option value="***">★★★</option>
-                                  <option value="**">★★</option>
-                                  <option value="*">★</option>
-                                  <option value="A+">A+</option>
-                                  <option value="A">A</option>
-                                  <option value="B">B</option>
-                                  <option value="C">C</option>
-                                </select>
-                              ))}
-                            </div>
+                                        };
+                                      });
+                                    }}
+                                    className="bg-stone-900 border border-stone-700 text-amber-300 font-bold rounded px-0.5 py-0.5 text-center text-[10px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                    title={`Term ${idx + 1}`}
+                                  >
+                                    <option value="">—</option>
+                                    <option value="****">★★★★</option>
+                                    <option value="***">★★★</option>
+                                    <option value="**">★★</option>
+                                    <option value="*">★</option>
+                                  </select>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -419,15 +408,13 @@ export function PrePrimaryReportCardClient({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-1">
               <div>
-                <label className="block font-bold text-stone-300 mb-1">Teacher's Remark</label>
+                <label className="block font-bold text-stone-300 mb-1">Teacher&apos;s Remark</label>
                 <input
                   type="text"
                   value={studentData.teacherRemark || ""}
-                  onChange={(e) =>
-                    setStudentData((prev) => ({ ...prev, teacherRemark: e.target.value }))
-                  }
+                  onChange={(e) => setStudentData((prev) => ({ ...prev, teacherRemark: e.target.value }))}
                   className="w-full bg-stone-900 border border-stone-800 rounded-xl px-2.5 py-1.5 font-medium text-stone-100 focus:ring-1 focus:ring-amber-500 focus:outline-none"
                   placeholder="e.g. Enthusiastic & Creative"
                 />
@@ -450,18 +437,33 @@ export function PrePrimaryReportCardClient({
               </div>
 
               <div>
+                <label className="block font-bold text-stone-300 mb-1">Result Status</label>
+                <select
+                  value={studentData.resultStatus || "ENROLLED"}
+                  onChange={(e) => setStudentData((prev) => ({ ...prev, resultStatus: e.target.value }))}
+                  className="w-full bg-stone-900 border border-stone-800 rounded-xl px-2.5 py-1.5 font-bold text-stone-100 focus:ring-1 focus:ring-amber-500 focus:outline-none"
+                >
+                  <option value="ENROLLED">Enrolled (In Progress)</option>
+                  <option value="PROMOTED">Promoted</option>
+                  <option value="DETAINED">Detained / Repeat</option>
+                  <option value="PASSED_OUT">Passed Out</option>
+                </select>
+              </div>
+
+              <div>
                 <label className="block font-bold text-stone-300 mb-1">Promoted To Class</label>
                 <input
                   type="text"
-                  value={studentData.passedAndPromotedToClass || ""}
+                  value={studentData.promotedToClass ?? studentData.passedAndPromotedToClass ?? ""}
                   onChange={(e) =>
                     setStudentData((prev) => ({
                       ...prev,
+                      promotedToClass: e.target.value,
                       passedAndPromotedToClass: e.target.value,
                     }))
                   }
                   className="w-full bg-stone-900 border border-stone-800 rounded-xl px-2.5 py-1.5 font-medium text-stone-100 focus:ring-1 focus:ring-amber-500 focus:outline-none"
-                  placeholder="e.g. L.K.G."
+                  placeholder="e.g. LKG - PP2"
                 />
               </div>
 
@@ -470,14 +472,9 @@ export function PrePrimaryReportCardClient({
                 <input
                   type="text"
                   value={studentData.schoolReopenOn || ""}
-                  onChange={(e) =>
-                    setStudentData((prev) => ({
-                      ...prev,
-                      schoolReopenOn: e.target.value,
-                    }))
-                  }
+                  onChange={(e) => setStudentData((prev) => ({ ...prev, schoolReopenOn: e.target.value }))}
                   className="w-full bg-stone-900 border border-stone-800 rounded-xl px-2.5 py-1.5 font-medium text-stone-100 focus:ring-1 focus:ring-amber-500 focus:outline-none"
-                  placeholder="e.g. 01.07.2026"
+                  placeholder="e.g. 01.07.2027"
                 />
               </div>
             </div>
@@ -485,7 +482,6 @@ export function PrePrimaryReportCardClient({
         </div>
       )}
 
-      {/* Main Preview Container */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
         <div className="flex justify-center">
           <div

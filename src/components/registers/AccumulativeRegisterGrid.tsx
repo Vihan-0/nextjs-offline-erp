@@ -1,12 +1,20 @@
 "use client";
 
 import React, { useState, useMemo, useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
 import {
   saveAccumulativeMarksAction,
   SaveAccumulativeMarksPayload,
   StudentAccumulativeEntry,
 } from "@/actions/saveAccumulativeMarks";
-import { resolveClassIndex, areSessionsEqual, convertScoreOrGradeToLetterGrade } from "@/lib/classHierarchy";
+import {
+  resolveClassIndex,
+  areSessionsEqual,
+  convertScoreOrGradeToLetterGrade,
+  evaluateMarkForAggregate,
+  getAvailableSessionYears,
+  CURRENT_SESSION,
+} from "@/lib/classHierarchy";
 import { useReactToPrint } from "react-to-print";
 import Link from "next/link";
 import { PrintableMarksLedger } from "./PrintableMarksLedger";
@@ -15,17 +23,11 @@ import {
   CheckCircle2,
   AlertCircle,
   Search,
-  Filter,
-  Layers,
   Sparkles,
   Download,
   Printer,
-  ChevronRight,
-  Info,
   Calendar,
   GraduationCap,
-  Activity,
-  ArrowUpDown,
   BookOpen,
   Home,
   Users,
@@ -36,7 +38,9 @@ export type RawStudentData = {
   id: string;
   srNumber: string;
   firstName: string;
+  middleName?: string | null;
   lastName: string;
+  fullName: string;
   dateOfBirth: string;
   gender: string;
   bloodGroup: string | null;
@@ -52,6 +56,7 @@ export type RawStudentData = {
     className: string;
     section: string | null;
     rollNumber: string | null;
+    rank?: number | null;
     totalMeetingsPresent: number | null;
     totalMeetings: number | null;
     halfYearlyAttendance: number | null;
@@ -65,6 +70,7 @@ export type RawStudentData = {
       oralMarksObtained: number | null;
       writtenMarksObtained: number | null;
       totalMarksObtained: number | null;
+      totalMaxMarks?: number | null;
       grade: string | null;
     }[];
     softSkills: {
@@ -83,7 +89,7 @@ interface AccumulativeRegisterGridProps {
   defaultSessionYear?: string;
 }
 
-// Available classes & categories
+// Complete 15-Class Hierarchy (Nursery - PP3 through Class 12)
 export const CLASS_OPTIONS = [
   { label: "Nursery - PP3", format: "A" },
   { label: "LKG - PP2", format: "A" },
@@ -97,7 +103,10 @@ export const CLASS_OPTIONS = [
   { label: "Class 7", format: "C" },
   { label: "Class 8", format: "C" },
   { label: "Class 9", format: "C" },
-];
+  { label: "Class 10", format: "C" },
+  { label: "Class 11", format: "C" },
+  { label: "Class 12", format: "C" },
+] as const;
 
 export const TERMS_FORMAT_A = ["Term I", "Term II", "Term III", "Term IV", "All Terms"];
 export const TERMS_FORMAT_BC = [
@@ -107,6 +116,66 @@ export const TERMS_FORMAT_BC = [
   "Annual",
   "All Terms (Consolidated)",
 ];
+
+// Single Source of Truth for Subject Keys across Grid, Printable Ledger & CSV Export
+export const FORMAT_A_SUBJECTS = [
+  { key: "English - Literature", label: "Literature", shortLabel: "Eng Lit" },
+  { key: "English - Language", label: "Language", shortLabel: "Eng Lang" },
+  { key: "English - Writing / Dictation", label: "Writing/Dict", shortLabel: "Eng Dict" },
+  { key: "English - Reading / Recitation", label: "Read/Recit", shortLabel: "Eng Read" },
+  { key: "Hindi - Literature", label: "Lit", shortLabel: "Hin Lit" },
+  { key: "Hindi - Language", label: "Lang", shortLabel: "Hin Lang" },
+  { key: "Hindi - Writing / Dictation", label: "Writ/Dict", shortLabel: "Hin Dict" },
+  { key: "Hindi - Reading / Recitation", label: "Read/Reci", shortLabel: "Hin Read" },
+  { key: "Mathematics - Logic and calculation", label: "Logical Calc", shortLabel: "Math Logic" },
+  { key: "Mathematics - Mental ability", label: "Mental Maths", shortLabel: "Math Mental" },
+  { key: "Mathematics - Oral", label: "Oral", shortLabel: "Math Oral" },
+  { key: "Environmental Education - Written", label: "Written", shortLabel: "EVS Wri" },
+  { key: "Environmental Education - Oral", label: "Oral", shortLabel: "EVS Oral" },
+  { key: "General Awareness - Written", label: "GK Written", shortLabel: "GK Wri" },
+  { key: "General Awareness - Oral", label: "GK Oral", shortLabel: "GK Oral" },
+  { key: "Computer - Theory/Practical", label: "Computer", shortLabel: "Comp" },
+  { key: "Art & Craft", label: "Art/Craft", shortLabel: "Art" },
+  { key: "PT/Game", label: "P.T.", shortLabel: "P.T." },
+] as const;
+
+export const FORMAT_B_SUBJECTS = [
+  { key: "English Lit.", num: "1a", label: "Eng Lit.", shortLabel: "Eng Lit" },
+  { key: "English Lang.", num: "1b", label: "Eng Lang.", shortLabel: "Eng Lng" },
+  { key: "Hindi Lit.", num: "2a", label: "Hin Lit.", shortLabel: "Hin Lit" },
+  { key: "Hindi Lang.", num: "2b", label: "Hin Lang.", shortLabel: "Hin Lng" },
+  { key: "Mathematics", num: "3", label: "Maths", shortLabel: "Maths" },
+  { key: "Science", num: "4", label: "Science", shortLabel: "Sci" },
+  { key: "History & Civics", num: "5", label: "History", shortLabel: "Hist" },
+  { key: "Geography", num: "6", label: "Geography", shortLabel: "Geo" },
+  { key: "Computer", num: "7", label: "Computer", shortLabel: "Comp" },
+  { key: "G.Knowledge", num: "8", label: "G.K", shortLabel: "G.K" },
+  { key: "Sanskrit", num: "9", label: "Sanskrit", shortLabel: "Skt" },
+  { key: "Art", num: "10", label: "Art", shortLabel: "Art" },
+  { key: "P.T.", num: "11", label: "P.T.", shortLabel: "P.T." },
+] as const;
+
+export const FORMAT_C_SUBJECTS = [
+  { key: "English Lit.", num: "1a", label: "Eng Lit.", shortLabel: "Eng Lit" },
+  { key: "English Lang.", num: "1b", label: "Eng Lang.", shortLabel: "Eng Lng" },
+  { key: "Hindi Lit.", num: "2a", label: "Hin Lit.", shortLabel: "Hin Lit" },
+  { key: "Hindi Lang.", num: "2b", label: "Hin Lang.", shortLabel: "Hin Lng" },
+  { key: "Mathematics- I", num: "3a", label: "Maths I", shortLabel: "M-I" },
+  { key: "Mathematics- II", num: "3b", label: "Maths II", shortLabel: "M-II" },
+  { key: "Physics", num: "4a", label: "Physics", shortLabel: "Phy" },
+  { key: "Chemistry", num: "4b", label: "Chemistry", shortLabel: "Chm" },
+  { key: "Biology", num: "4c", label: "Biology", shortLabel: "Bio" },
+  { key: "History & Civics", num: "5", label: "History", shortLabel: "Hist" },
+  { key: "Geography", num: "6", label: "Geography", shortLabel: "Geo" },
+  { key: "Computer", num: "7", label: "Computer", shortLabel: "Comp" },
+  { key: "G.Knowledge", num: "8", label: "G.K", shortLabel: "G.K" },
+  { key: "Sanskrit", num: "9", label: "Sanskrit", shortLabel: "Skt" },
+  { key: "Art", num: "10", label: "Art", shortLabel: "Art" },
+  { key: "P.T.", num: "11", label: "P.T.", shortLabel: "P.T." },
+] as const;
+
+const VALID_LETTER_GRADES = new Set(["A+", "A", "B+", "B", "C+", "C", "D", "E"]);
+const VALID_ATTENDANCE_CODES = new Set(["AB", "ML", "ABSENT", "LEAVE"]);
 
 export interface MaxMarksConfig {
   ut1Max: number;
@@ -130,14 +199,47 @@ export function calculateGradeFromPercentage(pct: number): string {
   return "E2";
 }
 
+function getTermMaxMarks(exam: string, cfg: MaxMarksConfig, format: string): number {
+  if (format === "A") return cfg.annualMax || 100;
+  const isUT = exam.includes("Unit") || exam.includes("UT");
+  const isHY = exam.includes("Half") || exam.includes("HY");
+  if (isUT) return exam.includes("2") ? cfg.ut2Max : cfg.ut1Max;
+  if (isHY) return cfg.halfYearlyMax;
+  return cfg.annualMax;
+}
+
+function getFormatCSubjectMax(subj: string, termMax: number): number {
+  if (subj === "Mathematics- I" || subj === "Mathematics- II") {
+    return Math.max(1, Math.round(termMax / 2));
+  }
+  if (subj === "Physics" || subj === "Chemistry" || subj === "Biology") {
+    return Math.max(1, Math.round(termMax / 3));
+  }
+  return termMax;
+}
+
+function csvEscape(val: unknown): string {
+  const s = val === null || val === undefined ? "" : String(val);
+  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
 export function AccumulativeRegisterGrid({
   initialStudents,
   defaultClass = "Class 3",
-  defaultSessionYear = "2026-2027",
+  defaultSessionYear = CURRENT_SESSION,
 }: AccumulativeRegisterGridProps) {
+  const router = useRouter();
   const [selectedClass, setSelectedClass] = useState(defaultClass);
   const [selectedSessionYear, setSelectedSessionYear] = useState(defaultSessionYear);
   const [searchQuery, setSearchQuery] = useState("");
+
+  const sessionOptions = useMemo(
+    () => getAvailableSessionYears(defaultSessionYear),
+    [defaultSessionYear]
+  );
 
   // Determine active register format
   const activeFormat = useMemo(() => {
@@ -145,21 +247,18 @@ export function AccumulativeRegisterGrid({
     return found?.format || "B";
   }, [selectedClass]);
 
-  // Selected Term state based on format
   const [selectedTerm, setSelectedTerm] = useState<string>(
     activeFormat === "A" ? "Term I" : "Unit Test 1"
   );
 
-  // Sync default term when format changes
   useEffect(() => {
     if (activeFormat === "A") {
       if (!TERMS_FORMAT_A.includes(selectedTerm)) setSelectedTerm("Term I");
     } else {
       if (!TERMS_FORMAT_BC.includes(selectedTerm)) setSelectedTerm("Unit Test 1");
     }
-  }, [activeFormat]);
+  }, [activeFormat, selectedTerm]);
 
-  // Extract height and weight from medicalConditions tag or fallback
   const parsePhysique = (medNotes: string | null) => {
     if (!medNotes) return { height: "", weight: "" };
     const match = medNotes.match(/\[Physique:\s*Ht\s*([^,]+)\s*cm,\s*Wt\s*([^\]]+)\s*kg\]/i);
@@ -172,16 +271,14 @@ export function AccumulativeRegisterGrid({
     return { height: "", weight: "" };
   };
 
-  // State holding grid data for students
-  // Key: student srNumber -> state object
   const [gridData, setGridData] = useState<Record<string, any>>({});
   const [hasChanges, setHasChanges] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [maxMarksConfig, setMaxMarksConfig] = useState<MaxMarksConfig>({
-    ut1Max: 25,
-    halfYearlyMax: 80,
-    ut2Max: 25,
-    annualMax: 80,
+    ut1Max: 30,
+    halfYearlyMax: 70,
+    ut2Max: 30,
+    annualMax: 70,
     oralMax: 20,
     writtenMax: 80,
   });
@@ -198,53 +295,87 @@ export function AccumulativeRegisterGrid({
     pageStyle: `
       @page {
         size: A4 landscape;
-        margin: 6mm;
+        margin: 5mm;
       }
       @media print {
-        body {
-          -webkit-print-color-adjust: exact;
-          print-color-adjust: exact;
+        html, body {
+          -webkit-print-color-adjust: exact !important;
+          print-color-adjust: exact !important;
           background: #ffffff !important;
+          margin: 0 !important;
+          padding: 0 !important;
         }
       }
     `,
   });
 
-  // Initialize and populate grid data from initial students
+  // Strictly filter students belonging to BOTH selectedClass AND selectedSessionYear
+  const filteredStudents = useMemo(() => {
+    return initialStudents.filter((student) => {
+      const hasMatchingSession = student.sessions.some(
+        (s) =>
+          resolveClassIndex(s.className) === resolveClassIndex(selectedClass) &&
+          areSessionsEqual(s.sessionYear, selectedSessionYear)
+      );
+      if (!hasMatchingSession) return false;
+
+      const fullName = student.fullName.toLowerCase();
+      const q = searchQuery.trim().toLowerCase();
+      return q === "" || fullName.includes(q) || student.srNumber.toLowerCase().includes(q);
+    });
+  }, [initialStudents, selectedClass, selectedSessionYear, searchQuery]);
+
+  // Initialize gridData ONLY from each student's exact matching session (NEVER student.sessions[0] fallback!)
   useEffect(() => {
     const newGrid: Record<string, any> = {};
 
     initialStudents.forEach((student) => {
-      const activeSession =
-        student.sessions.find(
-          (s) =>
-            areSessionsEqual(s.sessionYear, selectedSessionYear) &&
-            resolveClassIndex(s.className) === resolveClassIndex(selectedClass)
-        ) || student.sessions[0];
+      const activeSession = student.sessions.find(
+        (s) =>
+          areSessionsEqual(s.sessionYear, selectedSessionYear) &&
+          resolveClassIndex(s.className) === resolveClassIndex(selectedClass)
+      );
+
+      if (!activeSession) return;
 
       const { height, weight } = parsePhysique(student.medicalConditions);
 
-      // Extract marks keyed by subjectName_examType
       const marksMap: Record<
         string,
         { oral?: number | string; written?: number | string; total?: number | string; grade?: string }
       > = {};
 
-      if (activeSession?.marks) {
+      if (activeSession.marks) {
         activeSession.marks.forEach((m) => {
           const key = `${m.subjectName}__${m.examType}`;
+          // Preserve AB / ML / Letter Grades cleanly when totalMarksObtained is null!
+          const displayTotal =
+            m.totalMarksObtained !== null && m.totalMarksObtained !== undefined
+              ? m.totalMarksObtained
+              : m.grade || "";
+
           marksMap[key] = {
             oral: m.oralMarksObtained !== null && m.oralMarksObtained !== undefined ? m.oralMarksObtained : "",
             written: m.writtenMarksObtained !== null && m.writtenMarksObtained !== undefined ? m.writtenMarksObtained : "",
-            total: m.totalMarksObtained !== null && m.totalMarksObtained !== undefined ? m.totalMarksObtained : "",
+            total: displayTotal,
             grade: m.grade || "",
           };
         });
+
+        // Graceful backward compatibility: if legacy "English__<term>" or "Hindi__<term>" exists
+        // and "English Lit.__<term>" / "Hindi Lit.__<term>" is empty, surface it in English Lit. / Hindi Lit.
+        activeSession.marks.forEach((m) => {
+          if (m.subjectName === "English" && !marksMap[`English Lit.__${m.examType}`]) {
+            marksMap[`English Lit.__${m.examType}`] = { ...marksMap[`English__${m.examType}`] };
+          }
+          if (m.subjectName === "Hindi" && !marksMap[`Hindi Lit.__${m.examType}`]) {
+            marksMap[`Hindi Lit.__${m.examType}`] = { ...marksMap[`Hindi__${m.examType}`] };
+          }
+        });
       }
 
-      // Extract soft skills
       const softSkillsMap: Record<string, string> = {};
-      if (activeSession?.softSkills) {
+      if (activeSession.softSkills) {
         activeSession.softSkills.forEach((sk) => {
           softSkillsMap[`${sk.skillName}__${sk.term}`] = sk.grade;
         });
@@ -252,9 +383,10 @@ export function AccumulativeRegisterGrid({
 
       newGrid[student.srNumber] = {
         srNumber: student.srNumber,
-        fullName: `${student.firstName} ${student.lastName}`.trim(),
+        fullName: student.fullName,
         dateOfBirth: student.dateOfBirth,
-        rollNumber: activeSession?.rollNumber || "",
+        rollNumber: activeSession.rollNumber || "",
+        rank: activeSession.rank ?? null,
         bloodGroup: student.bloodGroup || "",
         height: height || "",
         weight: weight || "",
@@ -267,14 +399,14 @@ export function AccumulativeRegisterGrid({
         motherName: student.motherName || "",
         motherQualification: student.motherQualification || "",
         attendancePresent:
-          activeSession?.totalMeetingsPresent !== null && activeSession?.totalMeetingsPresent !== undefined
+          activeSession.totalMeetingsPresent !== null && activeSession.totalMeetingsPresent !== undefined
             ? activeSession.totalMeetingsPresent
-            : activeSession?.annualAttendance || "",
+            : activeSession.annualAttendance ?? "",
         attendanceTotal:
-          activeSession?.totalMeetings !== null && activeSession?.totalMeetings !== undefined
+          activeSession.totalMeetings !== null && activeSession.totalMeetings !== undefined
             ? activeSession.totalMeetings
-            : activeSession?.annualTotalDays || 200,
-        resultStatus: activeSession?.resultStatus || "Promoted",
+            : activeSession.annualTotalDays ?? 200,
+        resultStatus: activeSession.resultStatus || "ENROLLED",
         marks: marksMap,
         softSkills: softSkillsMap,
       };
@@ -284,33 +416,11 @@ export function AccumulativeRegisterGrid({
     setHasChanges(false);
   }, [initialStudents, selectedClass, selectedSessionYear]);
 
-  // Filter students: only show those who have a session record for the selected class AND session year
-  const filteredStudents = useMemo(() => {
-    return initialStudents.filter((student) => {
-      // Must have a session entry matching BOTH the selected class AND session year
-      const hasMatchingSession = student.sessions.some(
-        (s) =>
-          resolveClassIndex(s.className) === resolveClassIndex(selectedClass) &&
-          areSessionsEqual(s.sessionYear, selectedSessionYear)
-      );
-
-      if (!hasMatchingSession) return false;
-
-      const fullName = `${student.firstName} ${student.lastName}`.toLowerCase();
-      const matchesSearch =
-        searchQuery === "" ||
-        fullName.includes(searchQuery.toLowerCase()) ||
-        student.srNumber.toLowerCase().includes(searchQuery.toLowerCase());
-
-      return matchesSearch;
-    });
-  }, [initialStudents, selectedClass, selectedSessionYear, searchQuery]);
-
-  // Update cell field helper
   const handleCellChange = (srNumber: string, fieldPath: string, value: any) => {
     setGridData((prev) => {
-      const studentData = { ...prev[srNumber] };
-      if (!studentData) return prev;
+      const existing = prev[srNumber];
+      if (!existing) return prev;
+      const studentData = { ...existing };
 
       if (fieldPath.includes(".")) {
         const [parent, child, sub] = fieldPath.split(".");
@@ -340,41 +450,51 @@ export function AccumulativeRegisterGrid({
     setHasChanges(true);
   };
 
-  // Bulk Save Handler
+  // Bulk Save Handler — STRICTLY validates & submits ONLY filteredStudents (NEVER whole school!)
   const handleSave = async () => {
+    if (filteredStudents.length === 0) {
+      setSaveStatus({ type: "error", message: "No students visible in the selected Class & Session to save." });
+      return;
+    }
+
     setIsSaving(true);
     setSaveStatus({ type: null, message: "" });
 
     try {
-      // Pre-validation: ensure no negative marks and no marks exceed max
-      for (const st of Object.values(gridData) as any[]) {
+      const targetRows = filteredStudents
+        .map((s) => gridData[s.srNumber])
+        .filter(Boolean);
+
+      // 1. Pre-validation strictly on filteredStudents
+      for (const st of targetRows) {
         if (st.marks) {
           for (const [key, val] of Object.entries(st.marks as Record<string, any>)) {
             const [subj, exam] = key.split("__");
-            const isUT = exam?.includes("Unit") || exam?.includes("UT");
-            const isHY = exam?.includes("Half") || exam?.includes("HY");
-            const maxForExam = isUT
-              ? exam?.includes("2")
-                ? maxMarksConfig.ut2Max
-                : maxMarksConfig.ut1Max
-              : isHY
-              ? maxMarksConfig.halfYearlyMax
-              : maxMarksConfig.annualMax;
+            if (!subj || !exam) continue;
+            // Skip legacy alias keys if split English Lit. / Hindi Lit. is present
+            if ((subj === "English" || subj === "Hindi") && activeFormat !== "A") continue;
+
+            const baseMax = getTermMaxMarks(exam, maxMarksConfig, activeFormat);
+            const maxForCell = activeFormat === "C" ? getFormatCSubjectMax(subj, baseMax) : baseMax;
 
             const checkField = (v: any, fieldLabel: string, maxLimit?: number) => {
               if (v === "" || v === undefined || v === null) return null;
               if (typeof v === "string") {
                 const s = v.trim().toUpperCase();
-                if (s === "AB" || s === "ML" || s === "ABSENT" || s === "LEAVE" || s === "A+" || s === "A" || s === "B" || s === "C" || s === "D") return null;
+                if (VALID_ATTENDANCE_CODES.has(s)) return null;
+                if (activeFormat === "A" && (VALID_LETTER_GRADES.has(s) || subj === "Quality of Home Work")) {
+                  return null;
+                }
               }
               const num = typeof v === "number" ? v : parseFloat(String(v).trim());
-              if (!isNaN(num)) {
-                if (num < 0) {
-                  return `${fieldLabel} for ${subj} cannot be negative (${num})`;
-                }
-                if (maxLimit !== undefined && num > maxLimit) {
-                  return `${fieldLabel} for ${subj} cannot exceed max marks (${maxLimit}, entered: ${num})`;
-                }
+              if (isNaN(num)) {
+                return `${fieldLabel} for ${subj} has invalid value ("${v}"). Enter a number, AB, or ML${activeFormat === "A" ? ", or letter grade (A+ to E)" : ""}.`;
+              }
+              if (num < 0) {
+                return `${fieldLabel} for ${subj} cannot be negative (${num}).`;
+              }
+              if (maxLimit !== undefined && num > maxLimit) {
+                return `${fieldLabel} for ${subj} (${exam}) cannot exceed max marks (${maxLimit}, entered: ${num}).`;
               }
               return null;
             };
@@ -391,7 +511,7 @@ export function AccumulativeRegisterGrid({
               setIsSaving(false);
               return;
             }
-            const errTotal = checkField(val.total, "Marks", maxForExam);
+            const errTotal = checkField(val.total, "Marks", maxForCell);
             if (errTotal) {
               setSaveStatus({ type: "error", message: `Validation Error for ${st.fullName || st.srNumber}: ${errTotal}` });
               setIsSaving(false);
@@ -401,91 +521,86 @@ export function AccumulativeRegisterGrid({
         }
       }
 
-      const studentEntries: StudentAccumulativeEntry[] = Object.values(gridData).map((st: any) => {
-        // Flatten marks map back to array
-        const markItems: {
-          subjectName: string;
-          examType: string;
-          oralMarksObtained?: number | null;
-          oralMaxMarks?: number | null;
-          writtenMarksObtained?: number | null;
-          writtenMaxMarks?: number | null;
-          totalMarksObtained?: number | null;
-          totalMaxMarks?: number | null;
-          grade?: string | null;
-        }[] = [];
+      // 2. Build payload strictly from filteredStudents
+      const studentEntries: StudentAccumulativeEntry[] = targetRows.map((st: any) => {
+        const markItems: StudentAccumulativeEntry["marks"] = [];
 
         if (st.marks) {
           Object.entries(st.marks).forEach(([key, val]: [string, any]) => {
             const [subjectName, examType] = key.split("__");
-            if (subjectName && examType) {
-              const isNonNum = (v: any) => {
-                if (typeof v !== "string") return false;
-                const s = v.trim().toUpperCase();
-                return s === "AB" || s === "ML" || s === "ABSENT" || s === "LEAVE";
-              };
+            if (!subjectName || !examType) return;
+            // Avoid duplicating legacy alias keys on Format B/C
+            if ((subjectName === "English" || subjectName === "Hindi") && activeFormat !== "A") return;
 
-              const parseScore = (v: any): number | null => {
-                if (v === "" || v === undefined || v === null || isNonNum(v)) return null;
-                const p = typeof v === "number" ? v : parseFloat(String(v).trim());
-                return isNaN(p) ? null : p;
-              };
+            const extractNonNumericGrade = (v: any): string | null => {
+              if (typeof v !== "string") return null;
+              const s = v.trim().toUpperCase();
+              if (!s) return null;
+              if (s === "AB" || s === "ABSENT") return "AB";
+              if (s === "ML" || s === "LEAVE") return "ML";
+              if (activeFormat === "A" && VALID_LETTER_GRADES.has(s)) return s;
+              if (subjectName === "Quality of Home Work" && isNaN(parseFloat(s))) return v.trim();
+              return null;
+            };
 
-              const oral = parseScore(val.oral);
-              const written = parseScore(val.written);
-              const rawTotal = parseScore(val.total);
+            const parseScore = (v: any): number | null => {
+              if (v === "" || v === undefined || v === null) return null;
+              if (extractNonNumericGrade(v)) return null;
+              const p = typeof v === "number" ? v : parseFloat(String(v).trim());
+              return isNaN(p) ? null : p;
+            };
 
-              const total =
-                rawTotal !== null
-                  ? rawTotal
-                  : oral !== null || written !== null
-                  ? (oral ?? 0) + (written ?? 0)
-                  : null;
+            const oral = parseScore(val.oral);
+            const written = parseScore(val.written);
+            const rawTotal = parseScore(val.total);
 
-              const isUT = examType.includes("Unit") || examType.includes("UT");
-              const isHY = examType.includes("Half") || examType.includes("HY");
-              const maxForExam = isUT
-                ? examType.includes("2")
-                  ? maxMarksConfig.ut2Max
-                  : maxMarksConfig.ut1Max
-                : isHY
-                ? maxMarksConfig.halfYearlyMax
-                : maxMarksConfig.annualMax;
-
-              const nonNumCode = isNonNum(val.total)
-                ? String(val.total).trim().toUpperCase()
-                : isNonNum(val.written)
-                ? String(val.written).trim().toUpperCase()
-                : isNonNum(val.oral)
-                ? String(val.oral).trim().toUpperCase()
+            const total =
+              rawTotal !== null
+                ? rawTotal
+                : oral !== null || written !== null
+                ? (oral ?? 0) + (written ?? 0)
                 : null;
 
-              markItems.push({
-                subjectName,
-                examType,
-                oralMarksObtained: oral,
-                oralMaxMarks: oral !== null ? maxMarksConfig.oralMax : null,
-                writtenMarksObtained: written,
-                writtenMaxMarks: written !== null ? maxMarksConfig.writtenMax : null,
-                totalMarksObtained: total,
-                totalMaxMarks: maxForExam,
-                grade: nonNumCode || val.grade || null,
-              });
+            const baseMax = getTermMaxMarks(examType, maxMarksConfig, activeFormat);
+            const maxForCell = activeFormat === "C" ? getFormatCSubjectMax(subjectName, baseMax) : baseMax;
+
+            const specialGrade =
+              extractNonNumericGrade(val.total) ||
+              extractNonNumericGrade(val.written) ||
+              extractNonNumericGrade(val.oral);
+
+            // Compute auto-grade if numeric score present, or keep specialGrade, or null if cell was cleared!
+            let finalGrade: string | null = null;
+            if (specialGrade) {
+              finalGrade = specialGrade;
+            } else if (total !== null && maxForCell > 0) {
+              const pct = (total / maxForCell) * 100;
+              finalGrade =
+                activeFormat === "A"
+                  ? convertScoreOrGradeToLetterGrade(pct)
+                  : calculateGradeFromPercentage(pct);
             }
+
+            markItems.push({
+              subjectName,
+              examType,
+              oralMarksObtained: oral,
+              oralMaxMarks: oral !== null ? maxMarksConfig.oralMax : null,
+              writtenMarksObtained: written,
+              writtenMaxMarks: written !== null ? maxMarksConfig.writtenMax : null,
+              totalMarksObtained: total,
+              totalMaxMarks: maxForCell,
+              grade: finalGrade,
+            });
           });
         }
 
-        // Flatten soft skills map
         const skillItems: { skillName: string; term: string; grade: string; remarks?: string | null }[] = [];
         if (st.softSkills) {
           Object.entries(st.softSkills).forEach(([key, grade]: [string, any]) => {
             const [skillName, term] = key.split("__");
             if (skillName && term && grade) {
-              skillItems.push({
-                skillName,
-                term,
-                grade: String(grade),
-              });
+              skillItems.push({ skillName, term, grade: String(grade) });
             }
           });
         }
@@ -502,7 +617,7 @@ export function AccumulativeRegisterGrid({
               : null,
           fatherQualification: st.fatherQualification || undefined,
           motherQualification: st.motherQualification || undefined,
-          resultStatus: st.resultStatus || undefined,
+          resultStatus: st.resultStatus || "ENROLLED",
           attendancePresent:
             st.attendancePresent !== "" && st.attendancePresent !== undefined
               ? parseInt(st.attendancePresent, 10)
@@ -530,6 +645,8 @@ export function AccumulativeRegisterGrid({
           message: result.message || "Accumulative Marks Register saved successfully!",
         });
         setHasChanges(false);
+        // Sync server props so switching classes/sessions never reverts newly saved marks!
+        router.refresh();
       } else {
         setSaveStatus({
           type: "error",
@@ -546,7 +663,7 @@ export function AccumulativeRegisterGrid({
     }
   };
 
-  // Keyboard shortcut for Ctrl+S or Cmd+S
+  // Keyboard shortcut Ctrl+S / Cmd+S
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "s") {
@@ -556,122 +673,128 @@ export function AccumulativeRegisterGrid({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [gridData, selectedClass, selectedSessionYear]);
+  });
 
-  // Export to CSV helper
+  // Real CSV Export (actual student marks per subject, totals, %, grades, attendance, result & stats)
   const exportToCSV = () => {
     if (filteredStudents.length === 0) return;
 
-    let headers: string[] = ["S.R. No", "Roll No", "Student Name", "Class", "Term"];
-    if (activeFormat === "A") {
-      headers.push(
-        "Eng Lit Oral",
-        "Eng Lit Wri",
-        "Eng Lang Oral",
-        "Eng Lang Wri",
-        "Eng Dict",
-        "Eng Read",
-        "Hin Lit Oral",
-        "Hin Lit Wri",
-        "Hin Lang Oral",
-        "Hin Lang Wri",
-        "Maths Logic",
-        "Maths Mental",
-        "Maths Oral",
-        "EVS Wri",
-        "EVS Oral",
-        "GK Wri",
-        "GK Oral",
-        "Computer",
-        "Art/Craft",
-        "PT",
-        "Homework Quality",
-        "Single Attendance",
-        "Blood Group",
-        "Height (cm)",
-        "Weight (kg)",
-        "Distance (km)",
-        "Father Qual",
-        "Mother Qual",
-        "Result"
-      );
-    } else if (activeFormat === "B") {
-      headers.push(
-        "English",
-        "Hindi",
-        "Maths",
-        "Science",
-        "History",
-        "Geography",
-        "Computer",
-        "G.K",
-        "Sanskrit",
-        "Art",
-        "P.T.",
-        "Total",
-        "Percentage",
-        "Single Attendance",
-        "Result",
-        "Blood Group",
-        "Height (cm)",
-        "Weight (kg)",
-        "Distance (km)",
-        "Father Qual",
-        "Mother Qual"
-      );
-    } else {
-      headers.push(
-        "English",
-        "Hindi",
-        "Maths-I",
-        "Maths-II",
-        "Physics",
-        "Chemistry",
-        "Biology",
-        "History",
-        "Geography",
-        "Computer",
-        "G.K",
-        "Sanskrit",
-        "Art",
-        "P.T.",
-        "Total",
-        "Percentage",
-        "Single Attendance",
-        "Result",
-        "Blood Group",
-        "Height (cm)",
-        "Weight (kg)",
-        "Distance (km)",
-        "Father Qual",
-        "Mother Qual"
-      );
-    }
+    const termsToExport =
+      activeFormat === "A"
+        ? selectedTerm === "All Terms"
+          ? ["Term I", "Term II", "Term III", "Term IV"]
+          : [selectedTerm]
+        : selectedTerm === "All Terms (Consolidated)"
+        ? ["Unit Test 1", "Half Yearly", "Unit Test 2", "Annual"]
+        : [selectedTerm];
 
-    const rows = filteredStudents.map((st) => {
+    const subjects =
+      activeFormat === "A"
+        ? [...FORMAT_A_SUBJECTS, { key: "Quality of Home Work", label: "Homework Quality", shortLabel: "HW" }]
+        : activeFormat === "B"
+        ? FORMAT_B_SUBJECTS
+        : FORMAT_C_SUBJECTS;
+
+    const headers = [
+      "S.R. No",
+      "Roll No",
+      "Student Name",
+      "Class",
+      "Session",
+      "Term",
+      ...subjects.map((s) => s.shortLabel),
+      "Total Obtained",
+      "Max Marks",
+      "Percentage",
+      "Grade",
+      "Class Rank",
+      "Attendance Present",
+      "Attendance Total",
+      "Result Status",
+      "Blood Group",
+      "Height (cm)",
+      "Weight (kg)",
+      "Distance (km)",
+      "Father Qual",
+      "Mother Qual",
+    ];
+
+    const csvRows: string[] = [headers.map(csvEscape).join(",")];
+
+    filteredStudents.forEach((st) => {
       const data = gridData[st.srNumber] || {};
-      const row: (string | number)[] = [
-        st.srNumber,
-        data.rollNumber || "",
-        data.fullName || `${st.firstName} ${st.lastName}`,
-        selectedClass,
-        selectedTerm,
-      ];
-      // Push general info
-      return row.join(",");
+      termsToExport.forEach((term) => {
+        const baseMax = getTermMaxMarks(term, maxMarksConfig, activeFormat);
+        let totalObtained = 0;
+        let totalMax = 0;
+
+        const subjectCells = subjects.map((sub) => {
+          const mObj = data.marks?.[`${sub.key}__${term}`];
+          const val =
+            mObj?.total !== "" && mObj?.total !== undefined && mObj?.total !== null
+              ? mObj.total
+              : mObj?.grade || "";
+
+          if (sub.key !== "Quality of Home Work") {
+            const cellMax = activeFormat === "C" ? getFormatCSubjectMax(sub.key, baseMax) : baseMax;
+            const evalRes = evaluateMarkForAggregate(mObj?.total, mObj?.grade, cellMax);
+            if (evalRes.counted) {
+              totalObtained += evalRes.obtained;
+              totalMax += evalRes.max;
+            }
+          }
+          return val;
+        });
+
+        const pctNum = totalMax > 0 ? (totalObtained / totalMax) * 100 : null;
+        const pctStr = pctNum !== null ? `${pctNum.toFixed(1)}%` : "";
+        const gradeStr =
+          pctNum !== null
+            ? activeFormat === "A"
+              ? convertScoreOrGradeToLetterGrade(pctNum)
+              : calculateGradeFromPercentage(pctNum)
+            : "";
+
+        const row = [
+          st.srNumber,
+          data.rollNumber || "",
+          data.fullName || st.fullName,
+          selectedClass,
+          selectedSessionYear,
+          term,
+          ...subjectCells,
+          totalMax > 0 ? totalObtained : "",
+          totalMax > 0 ? totalMax : "",
+          pctStr,
+          gradeStr,
+          data.rank ? `#${data.rank}` : "",
+          data.attendancePresent ?? "",
+          data.attendanceTotal ?? "",
+          data.resultStatus || "ENROLLED",
+          data.bloodGroup || "",
+          data.height || "",
+          data.weight || "",
+          data.distanceFromSchool ?? "",
+          data.fatherQualification || "",
+          data.motherQualification || "",
+        ];
+
+        csvRows.push(row.map(csvEscape).join(","));
+      });
     });
 
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.setAttribute("href", url);
     link.setAttribute(
       "download",
-      `Register_${selectedClass.replace(/\s+/g, "_")}_${selectedTerm.replace(/\s+/g, "_")}.csv`
+      `Marks_Register_${selectedClass.replace(/\s+/g, "_")}_${selectedSessionYear}_${selectedTerm.replace(/\s+/g, "_")}.csv`
     );
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -684,16 +807,21 @@ export function AccumulativeRegisterGrid({
               <BookOpen className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-base sm:text-lg font-black text-stone-900 tracking-tight uppercase">
                   Accumulative Marks Register
                 </h1>
                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-[#0f2e60] border border-blue-200">
-                  Format {activeFormat} • {activeFormat === "A" ? "Nursery - Class II" : activeFormat === "B" ? "Classes III - V" : "Classes VI - VIII / IX"}
+                  Format {activeFormat} •{" "}
+                  {activeFormat === "A"
+                    ? "Nursery – Class II"
+                    : activeFormat === "B"
+                    ? "Classes III – V"
+                    : "Classes VI – XII"}
                 </span>
               </div>
               <p className="text-xs text-stone-500 font-medium">
-                High-density Excel-like Ledger for Mark Breakups, Physical Metrics & Parent Qualifications
+                Class-scoped ledger with AB/0 denominator integrity, auto class ranking, and full CSV &amp; A4 landscape print export
               </p>
             </div>
           </div>
@@ -703,7 +831,6 @@ export function AccumulativeRegisterGrid({
             <Link
               href="/"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 rounded-lg transition-colors shadow-xs"
-              title="Return to Home Dashboard"
             >
               <Home className="w-3.5 h-3.5 text-stone-700" />
               <span>Home</span>
@@ -711,16 +838,21 @@ export function AccumulativeRegisterGrid({
             <Link
               href="/directory"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 rounded-lg transition-colors shadow-xs"
-              title="Open Student Directory"
             >
               <Users className="w-3.5 h-3.5" />
               <span>Directory</span>
+            </Link>
+            <Link
+              href="/promotions"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition-colors shadow-xs"
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              <span>Promotions</span>
             </Link>
             <button
               type="button"
               onClick={exportToCSV}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-300 rounded-lg transition-colors shadow-xs cursor-pointer"
-              title="Export Register to CSV"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
@@ -729,7 +861,6 @@ export function AccumulativeRegisterGrid({
               type="button"
               onClick={() => handlePrintLedger()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#0f2e60] hover:bg-[#153a77] rounded-lg transition-colors shadow-xs cursor-pointer"
-              title="Print Official Landscape Marks Register"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print Register</span>
@@ -740,7 +871,7 @@ export function AccumulativeRegisterGrid({
         {/* Dynamic Controls Bar */}
         <div className="bg-stone-50 border-t border-stone-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-3">
-            {/* Class Dropdown */}
+            {/* Class Dropdown (All 15 Classes) */}
             <div className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 rounded-lg border border-stone-300 shadow-xs">
               <GraduationCap className="w-4 h-4 text-[#0f2e60]" />
               <span className="font-bold text-stone-600">Class:</span>
@@ -774,7 +905,7 @@ export function AccumulativeRegisterGrid({
               </select>
             </div>
 
-            {/* Session Year */}
+            {/* Dynamic Session Year */}
             <div className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 rounded-lg border border-stone-300 shadow-xs">
               <span className="font-bold text-stone-600">Session:</span>
               <select
@@ -782,13 +913,11 @@ export function AccumulativeRegisterGrid({
                 onChange={(e) => setSelectedSessionYear(e.target.value)}
                 className="bg-transparent font-bold text-stone-900 focus:outline-none cursor-pointer"
               >
-                <option value="2026-2027">2026-2027</option>
-                <option value="2025-2026">2025-2026</option>
-                <option value="2024-2025">2024-2025</option>
-                <option value="2023-2024">2023-2024</option>
-                <option value="2022-2023">2022-2023</option>
-                <option value="2021-2022">2021-2022</option>
-                <option value="2020-2021">2020-2021</option>
+                {sessionOptions.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -807,16 +936,16 @@ export function AccumulativeRegisterGrid({
         </div>
       </header>
 
-      {/* Examination Out-Of / Maximum Marks (Max Marks) Configuration Bar */}
+      {/* Max Marks Configuration Bar */}
       <div className="mx-4 sm:mx-6 mt-3 bg-white rounded-2xl border border-stone-300 p-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-stone-200">
           <div>
             <h3 className="text-xs font-black text-stone-900 uppercase tracking-wide flex items-center gap-2">
               <Sliders className="w-4 h-4 text-[#0f2e60]" />
-              <span>Examination Out-Of / Maximum Marks (Max Marks) Configuration</span>
+              <span>Examination Out-Of / Maximum Marks Configuration</span>
             </h3>
             <p className="text-[11px] text-stone-500 mt-0.5">
-              Set the exact Maximum Marks for each exam component. Totals, percentages, and CBSE grades calculate dynamically against these exact limits.
+              Blank cells are excluded mid-year; <strong>0</strong> and <strong>AB</strong> count in the denominator (0 / Max); <strong>ML</strong> (Medical Leave) is excused.
             </p>
           </div>
           <span className="text-[11px] font-bold text-blue-900 bg-blue-50 px-2.5 py-1 rounded-full border border-blue-200">
@@ -832,7 +961,7 @@ export function AccumulativeRegisterGrid({
               min="1"
               max="100"
               value={maxMarksConfig.ut1Max}
-              onChange={(e) => setMaxMarksConfig((p) => ({ ...p, ut1Max: parseInt(e.target.value) || 25 }))}
+              onChange={(e) => setMaxMarksConfig((p) => ({ ...p, ut1Max: parseInt(e.target.value) || 30 }))}
               className="w-full text-center font-mono font-bold py-1 px-2 border border-stone-300 rounded-lg bg-stone-50 text-stone-900 focus:bg-white focus:ring-1 focus:ring-[#0f2e60]"
             />
           </div>
@@ -843,7 +972,7 @@ export function AccumulativeRegisterGrid({
               min="1"
               max="100"
               value={maxMarksConfig.halfYearlyMax}
-              onChange={(e) => setMaxMarksConfig((p) => ({ ...p, halfYearlyMax: parseInt(e.target.value) || 80 }))}
+              onChange={(e) => setMaxMarksConfig((p) => ({ ...p, halfYearlyMax: parseInt(e.target.value) || 70 }))}
               className="w-full text-center font-mono font-bold py-1 px-2 border border-stone-300 rounded-lg bg-stone-50 text-stone-900 focus:bg-white focus:ring-1 focus:ring-[#0f2e60]"
             />
           </div>
@@ -854,18 +983,18 @@ export function AccumulativeRegisterGrid({
               min="1"
               max="100"
               value={maxMarksConfig.ut2Max}
-              onChange={(e) => setMaxMarksConfig((p) => ({ ...p, ut2Max: parseInt(e.target.value) || 25 }))}
+              onChange={(e) => setMaxMarksConfig((p) => ({ ...p, ut2Max: parseInt(e.target.value) || 30 }))}
               className="w-full text-center font-mono font-bold py-1 px-2 border border-stone-300 rounded-lg bg-stone-50 text-stone-900 focus:bg-white focus:ring-1 focus:ring-[#0f2e60]"
             />
           </div>
           <div>
-            <label className="block text-[10px] font-bold text-stone-600 mb-1">Annual Exam Max</label>
+            <label className="block text-[10px] font-bold text-stone-600 mb-1">Annual / Term Max</label>
             <input
               type="number"
               min="1"
               max="100"
               value={maxMarksConfig.annualMax}
-              onChange={(e) => setMaxMarksConfig((p) => ({ ...p, annualMax: parseInt(e.target.value) || 80 }))}
+              onChange={(e) => setMaxMarksConfig((p) => ({ ...p, annualMax: parseInt(e.target.value) || 70 }))}
               className="w-full text-center font-mono font-bold py-1 px-2 border border-stone-300 rounded-lg bg-stone-50 text-stone-900 focus:bg-white focus:ring-1 focus:ring-[#0f2e60]"
             />
           </div>
@@ -904,9 +1033,9 @@ export function AccumulativeRegisterGrid({
           }`}
         >
           {saveStatus.type === "success" ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           ) : (
-            <AlertCircle className="w-4 h-4 text-red-600" />
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
           )}
           <span>{saveStatus.message}</span>
         </div>
@@ -915,17 +1044,18 @@ export function AccumulativeRegisterGrid({
       {/* Excel-like Data Grid Container */}
       <main className="flex-1 px-4 sm:px-6 py-4">
         <div className="bg-white rounded-xl border border-stone-300 shadow-sm overflow-hidden flex flex-col">
-          {/* Top Instruction strip */}
-          <div className="bg-stone-50 border-b border-stone-200 px-4 py-2 flex items-center justify-between text-[11px] text-stone-600">
+          <div className="bg-stone-50 border-b border-stone-200 px-4 py-2 flex items-center justify-between text-[11px] text-stone-600 flex-wrap gap-2">
             <div className="flex items-center gap-2">
               <Sparkles className="w-3.5 h-3.5 text-amber-500" />
               <span>
-                <strong>Excel Grid Mode:</strong> Tab / Shift+Tab to traverse cells. Real-time auto-calculation of totals & percentages active.
+                <strong>Excel Grid Mode:</strong> Saves strictly the{" "}
+                <strong>{filteredStudents.length}</strong> scholar(s) in{" "}
+                <strong>{selectedClass} ({selectedSessionYear})</strong> and recalculates class ranks automatically.
               </span>
             </div>
             <div className="flex items-center gap-3">
               <span>
-                Students Enrolled: <strong>{filteredStudents.length}</strong>
+                Enrolled in View: <strong>{filteredStudents.length}</strong>
               </span>
               {hasChanges && (
                 <span className="inline-flex items-center gap-1 font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
@@ -936,7 +1066,6 @@ export function AccumulativeRegisterGrid({
             </div>
           </div>
 
-          {/* Dynamic Spreadsheet Table */}
           <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-250px)]">
             {activeFormat === "A" && (
               <FormatAGridTable
@@ -986,24 +1115,24 @@ export function AccumulativeRegisterGrid({
         <div className="flex items-center gap-3">
           {hasChanges && (
             <span className="text-xs font-bold text-amber-600 animate-pulse">
-              ● You have unsaved modifications
+              ● Unsaved modifications
             </span>
           )}
           <button
             type="button"
             onClick={handleSave}
-            disabled={isSaving}
+            disabled={isSaving || filteredStudents.length === 0}
             className="inline-flex items-center gap-2 bg-[#0f2e60] hover:bg-[#1a3e7a] text-white px-6 py-2.5 rounded-lg text-xs sm:text-sm font-bold shadow-md hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             {isSaving ? (
               <>
                 <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                <span>Saving to Database...</span>
+                <span>Saving &amp; Ranking...</span>
               </>
             ) : (
               <>
                 <Save className="w-4 h-4" />
-                <span>Save Accumulative Register</span>
+                <span>Save Class Marks ({filteredStudents.length})</span>
               </>
             )}
           </button>
@@ -1018,6 +1147,7 @@ export function AccumulativeRegisterGrid({
             selectedSessionYear={selectedSessionYear}
             selectedTerm={selectedTerm}
             activeFormat={activeFormat}
+            maxMarksConfig={maxMarksConfig}
             students={filteredStudents}
             gridData={gridData}
           />
@@ -1028,7 +1158,7 @@ export function AccumulativeRegisterGrid({
 }
 
 // -------------------------------------------------------------
-// FORMAT A GRID (Nursery to Class II - Matching Handwritten Ref 2)
+// FORMAT A GRID (Nursery to Class II — Full Multi-Term Support)
 // -------------------------------------------------------------
 function FormatAGridTable({
   students,
@@ -1043,457 +1173,177 @@ function FormatAGridTable({
   maxMarksConfig: MaxMarksConfig;
   onCellChange: (srNumber: string, path: string, val: any) => void;
 }) {
-  const termKey = selectedTerm === "All Terms" ? "Term I" : selectedTerm;
+  const termsToDisplay =
+    selectedTerm === "All Terms"
+      ? ["Term I", "Term II", "Term III", "Term IV"]
+      : [selectedTerm];
+
+  const termMax = maxMarksConfig.annualMax || 100;
 
   return (
-    <table className="w-full text-left text-xs border-collapse font-sans min-w-[2400px]">
+    <table className="w-full text-left text-xs border-collapse font-sans min-w-[2500px]">
       <thead className="sticky top-0 bg-stone-100 z-20 shadow-[0_1px_0_0_#d6d3d1]">
-        {/* Tier 1 Header */}
         <tr className="border-b border-stone-300 text-stone-700 font-bold uppercase text-[11px] text-center">
-          <th className="sticky left-0 bg-stone-100 z-30 px-3 py-2 border-r border-stone-300 min-w-[70px]">
-            S.R. No.
-          </th>
-          <th className="sticky left-[70px] bg-stone-100 z-30 px-2 py-2 border-r border-stone-300 min-w-[60px]">
-            Roll No
-          </th>
-          <th className="sticky left-[130px] bg-stone-100 z-30 px-4 py-2 border-r-2 border-stone-400 min-w-[170px] text-left">
-            Student Name
-          </th>
-          <th colSpan={4} className="px-2 py-2 border-r border-stone-300 bg-blue-50/70 text-blue-950">
-            (1) ENGLISH
-          </th>
-          <th colSpan={4} className="px-2 py-2 border-r border-stone-300 bg-amber-50/70 text-amber-950">
-            (2) HINDI
-          </th>
-          <th colSpan={3} className="px-2 py-2 border-r border-stone-300 bg-emerald-50/70 text-emerald-950">
-            (3) MATHS
-          </th>
-          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 bg-teal-50/70 text-teal-950">
-            (4) E.V.S
-          </th>
-          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 bg-purple-50/70 text-purple-950">
-            (5) G.K.
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[90px] bg-stone-50">
-            (6) COMPUTER
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px] bg-stone-50">
-            (7) ART/CRAFT
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[70px] bg-stone-50">
-            (8) P.T.
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[100px] bg-stone-50">
-            (9) Quality HW
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px] bg-amber-50/70 text-amber-950 font-bold">
-            Total
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px] bg-amber-50/70 text-amber-950 font-bold">
-            % & Grade
-          </th>
-          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 min-w-[130px] bg-stone-50">
-            (10) Attendance (Meetings)
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[90px] bg-stone-50">
-            (11) Result
-          </th>
-          {/* Physical Stats & Parent Qualifications (Cols 12-17) */}
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px] bg-rose-50/60 text-rose-950">
-            (12) Blood Grp
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">
-            (13) Ht (cm)
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">
-            (14) Wt (kg)
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[85px] bg-rose-50/60 text-rose-950">
-            (15) Dist (km)
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">
-            (16) Father Qual
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">
-            (17) Mother Qual
-          </th>
+          <th className="sticky left-0 bg-stone-100 z-30 px-3 py-2 border-r border-stone-300 min-w-[70px]">S.R. No.</th>
+          <th className="sticky left-[70px] bg-stone-100 z-30 px-2 py-2 border-r border-stone-300 min-w-[60px]">Roll No</th>
+          <th className="sticky left-[130px] bg-stone-100 z-30 px-4 py-2 border-r-2 border-stone-400 min-w-[170px] text-left">Student Name</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[85px] bg-blue-50 text-blue-950">Term</th>
+          <th colSpan={4} className="px-2 py-2 border-r border-stone-300 bg-blue-50/70 text-blue-950">(1) ENGLISH</th>
+          <th colSpan={4} className="px-2 py-2 border-r border-stone-300 bg-amber-50/70 text-amber-950">(2) HINDI</th>
+          <th colSpan={3} className="px-2 py-2 border-r border-stone-300 bg-emerald-50/70 text-emerald-950">(3) MATHS</th>
+          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 bg-teal-50/70 text-teal-950">(4) E.V.S</th>
+          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 bg-purple-50/70 text-purple-950">(5) G.K.</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[85px] bg-stone-50">(6) COMP</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px] bg-stone-50">(7) ART</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[70px] bg-stone-50">(8) P.T.</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[95px] bg-stone-50">(9) Quality HW</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px] bg-amber-50/70 text-amber-950 font-bold">Total</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px] bg-amber-50/70 text-amber-950 font-bold">% &amp; Grade</th>
+          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 min-w-[130px] bg-stone-50">(10) Attendance</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[100px] bg-stone-50">(11) Status</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px] bg-rose-50/60 text-rose-950">(12) Blood</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">(13) Ht</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">(14) Wt</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[85px] bg-rose-50/60 text-rose-950">(15) Dist</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">(16) Father Qual</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">(17) Mother Qual</th>
         </tr>
 
-        {/* Tier 2 Sub-Headers */}
         <tr className="border-b border-stone-300 text-stone-600 font-semibold text-[10px] text-center bg-stone-50">
           <th className="sticky left-0 bg-stone-100 z-30 border-r border-stone-300" />
           <th className="sticky left-[70px] bg-stone-100 z-30 border-r border-stone-300" />
           <th className="sticky left-[130px] bg-stone-100 z-30 border-r-2 border-stone-400" />
-          {/* English */}
-          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[75px]">Literature</th>
-          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[75px]">Language</th>
-          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[75px]">Writing/Dict</th>
-          <th className="px-1.5 py-1 border-r border-stone-300 min-w-[75px]">Read/Recit</th>
-          {/* Hindi */}
-          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[75px]">Lit</th>
-          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[75px]">Lang</th>
-          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[75px]">Writ/Dict</th>
-          <th className="px-1.5 py-1 border-r border-stone-300 min-w-[75px]">Read/Reci</th>
-          {/* Maths */}
-          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[80px]">Logical Calc</th>
-          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[80px]">Mental Maths</th>
-          <th className="px-1.5 py-1 border-r border-stone-300 min-w-[70px]">Oral</th>
-          {/* EVS */}
-          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[70px]">Written</th>
-          <th className="px-1.5 py-1 border-r border-stone-300 min-w-[70px]">Oral</th>
-          {/* GK */}
-          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[70px]">GK Written</th>
-          <th className="px-1.5 py-1 border-r border-stone-300 min-w-[70px]">GK Oral</th>
-          {/* Other Single fields */}
+          <th className="border-r border-stone-300" />
+          {FORMAT_A_SUBJECTS.map((s) => (
+            <th key={s.key} className="px-1.5 py-1 border-r border-stone-200 min-w-[72px]">{s.label}</th>
+          ))}
           <th className="px-1.5 py-1 border-r border-stone-200" />
-          <th className="px-1.5 py-1 border-r border-stone-200" />
-          <th className="px-1.5 py-1 border-r border-stone-200" />
-          <th className="px-1.5 py-1 border-r border-stone-200" />
-          {/* Total & Grade */}
           <th className="px-1.5 py-1 border-r border-stone-200 bg-amber-50/50 text-amber-900 font-bold">Obt / Max</th>
           <th className="px-1.5 py-1 border-r border-stone-300 bg-amber-50/50 text-amber-900 font-bold">% (Grade)</th>
-          {/* Attendance */}
           <th className="px-1.5 py-1 border-r border-stone-200 min-w-[65px]">Present</th>
           <th className="px-1.5 py-1 border-r border-stone-300 min-w-[65px]">Total</th>
-          {/* Result & Stats */}
-          <th className="px-1.5 py-1 border-r border-stone-200" />
-          <th className="px-1.5 py-1 border-r border-stone-200" />
-          <th className="px-1.5 py-1 border-r border-stone-200" />
-          <th className="px-1.5 py-1 border-r border-stone-200" />
-          <th className="px-1.5 py-1 border-r border-stone-200" />
-          <th className="px-1.5 py-1 border-r border-stone-200" />
-          <th className="px-1.5 py-1 border-r border-stone-300" />
+          <th className="border-r border-stone-300" />
+          <th className="border-r border-stone-200" />
+          <th className="border-r border-stone-200" />
+          <th className="border-r border-stone-200" />
+          <th className="border-r border-stone-200" />
+          <th className="border-r border-stone-200" />
+          <th className="border-r border-stone-300" />
         </tr>
       </thead>
 
       <tbody className="divide-y divide-stone-200">
         {students.length === 0 ? (
           <tr>
-            <td colSpan={30} className="px-6 py-12 text-center text-stone-500 font-medium">
-              No students found for the selected Class & Filter.
+            <td colSpan={33} className="px-6 py-12 text-center text-stone-500 font-medium">
+              No students found for the selected Class &amp; Session.
             </td>
           </tr>
         ) : (
-          students.map((st, idx) => {
+          students.map((st) => {
             const row = gridData[st.srNumber] || {};
-            const getMark = (subj: string, field: "oral" | "written" | "total" | "grade" = "total") => {
-              return row.marks?.[`${subj}__${termKey}`]?.[field] ?? "";
-            };
-            const setMark = (subj: string, field: "oral" | "written" | "total" | "grade", val: any) => {
-              onCellChange(st.srNumber, `marks.${subj}__${termKey}.${field}`, val);
-            };
-
-            // Calculate Format A Row Total & Grade in real-time
-            const formatASubjectKeys = [
-              "English - Literature",
-              "English - Language",
-              "English - Writing / Dictation",
-              "English - Reading / Recitation",
-              "Hindi - Literature",
-              "Hindi - Language",
-              "Hindi - Writing / Dictation",
-              "Hindi - Reading / Recitation",
-              "Mathematics - Logic and calculation",
-              "Mathematics - Mental ability",
-              "Mathematics - Oral",
-              "Environmental Education - Written",
-              "Environmental Education - Oral",
-              "General Awareness - Written",
-              "General Awareness - Oral",
-              "Computer - Theory/Practical",
-              "Art & Craft",
-              "PT/Game",
-            ];
-            let rowTotal = 0;
-            let subjectsCounted = 0;
-            formatASubjectKeys.forEach((key) => {
-              const val = row.marks?.[`${key}__${termKey}`]?.total;
-              if (val !== undefined && val !== "" && !isNaN(parseFloat(val))) {
-                rowTotal += parseFloat(val);
-                subjectsCounted += 1;
-              }
-            });
-            const totalMax = subjectsCounted * 100;
-            const pct = totalMax > 0 ? ((rowTotal / totalMax) * 100).toFixed(1) : "—";
-            const rowGrade = pct !== "—" ? convertScoreOrGradeToLetterGrade(pct) : "—";
-
             return (
-              <tr key={st.srNumber} className="hover:bg-blue-50/30 transition-colors">
-                {/* Sticky S.R. Number */}
-                <td className="sticky left-0 bg-white z-10 px-3 py-1.5 font-mono font-bold text-stone-900 border-r border-stone-300 text-center">
-                  {st.srNumber}
-                </td>
-                {/* Roll No */}
-                <td className="sticky left-[70px] bg-white z-10 px-1.5 py-1 border-r border-stone-300 text-center">
-                  <input
-                    type="text"
-                    value={row.rollNumber || ""}
-                    onChange={(e) => onCellChange(st.srNumber, "rollNumber", e.target.value)}
-                    className="w-full text-center text-xs font-mono font-semibold py-0.5 bg-transparent border-0 focus:ring-1 focus:ring-[#0f2e60] rounded"
-                    placeholder="—"
-                  />
-                </td>
-                {/* Student Name */}
-                <td className="sticky left-[130px] bg-white z-10 px-3 py-1.5 font-semibold text-stone-900 border-r-2 border-stone-400 truncate max-w-[170px]">
-                  {row.fullName || `${st.firstName} ${st.lastName}`}
-                </td>
+              <React.Fragment key={st.srNumber}>
+                {termsToDisplay.map((termKey, tIdx) => {
+                  let rowTotal = 0;
+                  let totalMax = 0;
+                  let subjectsCounted = 0;
+                  FORMAT_A_SUBJECTS.forEach((sub) => {
+                    const mObj = row.marks?.[`${sub.key}__${termKey}`];
+                    const evalRes = evaluateMarkForAggregate(mObj?.total, mObj?.grade, termMax);
+                    if (evalRes.counted) {
+                      rowTotal += evalRes.obtained;
+                      totalMax += evalRes.max;
+                      subjectsCounted += 1;
+                    }
+                  });
 
-                {/* (1) ENGLISH */}
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("English - Literature")}
-                    onChange={(v) => setMark("English - Literature", "total", v)}
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("English - Language")}
-                    onChange={(v) => setMark("English - Language", "total", v)}
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("English - Writing / Dictation")}
-                    onChange={(v) => setMark("English - Writing / Dictation", "total", v)}
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-300">
-                  <GridInput
-                    value={getMark("English - Reading / Recitation")}
-                    onChange={(v) => setMark("English - Reading / Recitation", "total", v)}
-                  />
-                </td>
+                  const pct = totalMax > 0 ? ((rowTotal / totalMax) * 100).toFixed(1) : "—";
+                  const rowGrade = pct !== "—" ? convertScoreOrGradeToLetterGrade(parseFloat(pct)) : "—";
 
-                {/* (2) HINDI */}
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("Hindi - Literature")}
-                    onChange={(v) => setMark("Hindi - Literature", "total", v)}
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("Hindi - Language")}
-                    onChange={(v) => setMark("Hindi - Language", "total", v)}
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("Hindi - Writing / Dictation")}
-                    onChange={(v) => setMark("Hindi - Writing / Dictation", "total", v)}
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-300">
-                  <GridInput
-                    value={getMark("Hindi - Reading / Recitation")}
-                    onChange={(v) => setMark("Hindi - Reading / Recitation", "total", v)}
-                  />
-                </td>
+                  return (
+                    <tr
+                      key={`${st.srNumber}_${termKey}`}
+                      className={`${
+                        tIdx === termsToDisplay.length - 1 ? "border-b-2 border-stone-400" : "border-b border-stone-200"
+                      } hover:bg-blue-50/30 transition-colors`}
+                    >
+                      {tIdx === 0 && (
+                        <>
+                          <td rowSpan={termsToDisplay.length} className="sticky left-0 bg-white z-10 px-3 py-1.5 font-mono font-bold text-stone-900 border-r border-stone-300 text-center align-middle">
+                            {st.srNumber}
+                          </td>
+                          <td rowSpan={termsToDisplay.length} className="sticky left-[70px] bg-white z-10 px-1.5 py-1 border-r border-stone-300 text-center align-middle">
+                            <input
+                              type="text"
+                              value={row.rollNumber || ""}
+                              onChange={(e) => onCellChange(st.srNumber, "rollNumber", e.target.value)}
+                              className="w-full text-center text-xs font-mono font-semibold py-0.5 bg-transparent border-0 focus:ring-1 focus:ring-[#0f2e60] rounded"
+                              placeholder="—"
+                            />
+                          </td>
+                          <td rowSpan={termsToDisplay.length} className="sticky left-[130px] bg-white z-10 px-3 py-1.5 font-semibold text-stone-900 border-r-2 border-stone-400 truncate max-w-[170px] align-middle">
+                            {row.fullName || st.fullName}
+                          </td>
+                        </>
+                      )}
 
-                {/* (3) MATHS */}
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("Mathematics - Logic and calculation")}
-                    onChange={(v) => setMark("Mathematics - Logic and calculation", "total", v)}
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("Mathematics - Mental ability")}
-                    onChange={(v) => setMark("Mathematics - Mental ability", "total", v)}
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-300">
-                  <GridInput
-                    value={getMark("Mathematics - Oral")}
-                    onChange={(v) => setMark("Mathematics - Oral", "total", v)}
-                  />
-                </td>
+                      <td className="p-1.5 border-r border-stone-300 font-bold text-stone-700 bg-stone-50/80 text-center">
+                        <span className="text-[10px] px-1.5 py-0.5 bg-white rounded border border-stone-300 font-mono">
+                          {termKey}
+                        </span>
+                      </td>
 
-                {/* (4) E.V.S */}
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("Environmental Education - Written")}
-                    onChange={(v) => setMark("Environmental Education - Written", "total", v)}
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-300">
-                  <GridInput
-                    value={getMark("Environmental Education - Oral")}
-                    onChange={(v) => setMark("Environmental Education - Oral", "total", v)}
-                  />
-                </td>
+                      {FORMAT_A_SUBJECTS.map((sub) => (
+                        <td key={sub.key} className="p-1 border-r border-stone-200">
+                          <GridInput
+                            value={row.marks?.[`${sub.key}__${termKey}`]?.total ?? ""}
+                            max={termMax}
+                            allowLetterGrades
+                            onChange={(v) => onCellChange(st.srNumber, `marks.${sub.key}__${termKey}.total`, v)}
+                          />
+                        </td>
+                      ))}
 
-                {/* (5) G.K. */}
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("General Awareness - Written")}
-                    onChange={(v) => setMark("General Awareness - Written", "total", v)}
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-300">
-                  <GridInput
-                    value={getMark("General Awareness - Oral")}
-                    onChange={(v) => setMark("General Awareness - Oral", "total", v)}
-                  />
-                </td>
+                      <td className="p-1 border-r border-stone-200">
+                        <GridInput
+                          value={row.marks?.[`Quality of Home Work__${termKey}`]?.total ?? ""}
+                          allowLetterGrades
+                          onChange={(v) => onCellChange(st.srNumber, `marks.Quality of Home Work__${termKey}.total`, v)}
+                          placeholder="A+"
+                        />
+                      </td>
 
-                {/* (6) COMPUTER */}
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("Computer - Theory/Practical")}
-                    onChange={(v) => setMark("Computer - Theory/Practical", "total", v)}
-                  />
-                </td>
+                      <td className="p-1.5 border-r border-stone-200 text-center font-mono font-bold text-stone-900 bg-amber-50/40">
+                        {subjectsCounted > 0 ? (
+                          <div className="flex flex-col items-center">
+                            <span>{rowTotal}</span>
+                            <span className="text-[9.5px] text-stone-400 font-normal">/ {totalMax}</span>
+                          </div>
+                        ) : "—"}
+                      </td>
 
-                {/* (7) ART / CRAFT */}
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("Art & Craft")}
-                    onChange={(v) => setMark("Art & Craft", "total", v)}
-                  />
-                </td>
+                      <td className="p-1.5 border-r border-stone-300 text-center font-mono font-bold text-[#0f2e60] bg-amber-50/40">
+                        {pct !== "—" ? (
+                          <div className="flex flex-col items-center gap-0.5">
+                            <span>{pct}%</span>
+                            <span className="text-[10px] font-black text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded border border-emerald-200">{rowGrade}</span>
+                          </div>
+                        ) : "—"}
+                      </td>
 
-                {/* (8) P.T. */}
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("PT/Game")}
-                    onChange={(v) => setMark("PT/Game", "total", v)}
-                  />
-                </td>
-
-                {/* (9) Quality of Homework */}
-                <td className="p-1 border-r border-stone-200">
-                  <GridInput
-                    value={getMark("Quality of Home Work")}
-                    onChange={(v) => setMark("Quality of Home Work", "total", v)}
-                    placeholder="A+ / Good"
-                  />
-                </td>
-
-                {/* Total */}
-                <td className="p-1.5 border-r border-stone-200 text-center font-mono font-bold text-stone-900 bg-amber-50/40">
-                  {subjectsCounted > 0 ? (
-                    <div className="flex flex-col items-center">
-                      <span>{rowTotal}</span>
-                      <span className="text-[9.5px] text-stone-400 font-normal">/ {totalMax}</span>
-                    </div>
-                  ) : "—"}
-                </td>
-
-                {/* Percentage & Grade */}
-                <td className="p-1.5 border-r border-stone-300 text-center font-mono font-bold text-[#0f2e60] bg-amber-50/40">
-                  {pct !== "—" ? (
-                    <div className="flex flex-col items-center gap-0.5">
-                      <span>{pct}%</span>
-                      <span className="text-[10px] font-black text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded border border-emerald-200">{rowGrade}</span>
-                    </div>
-                  ) : "—"}
-                </td>
-
-                {/* (10) Attendance Single Meetings */}
-                <td className="p-1 border-r border-stone-200">
-                  <input
-                    type="number"
-                    value={row.attendancePresent ?? ""}
-                    onChange={(e) => onCellChange(st.srNumber, "attendancePresent", e.target.value)}
-                    className="w-full text-center text-xs font-mono font-bold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                    placeholder="180"
-                  />
-                </td>
-                <td className="p-1 border-r border-stone-300">
-                  <input
-                    type="number"
-                    value={row.attendanceTotal ?? ""}
-                    onChange={(e) => onCellChange(st.srNumber, "attendanceTotal", e.target.value)}
-                    className="w-full text-center text-xs font-mono text-stone-600 py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                    placeholder="200"
-                  />
-                </td>
-
-                {/* (11) Result */}
-                <td className="p-1 border-r border-stone-300">
-                  <input
-                    type="text"
-                    value={row.resultStatus || ""}
-                    onChange={(e) => onCellChange(st.srNumber, "resultStatus", e.target.value)}
-                    className="w-full text-center text-xs font-semibold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                    placeholder="Promoted"
-                  />
-                </td>
-
-                {/* (12) Blood Group */}
-                <td className="p-1 border-r border-stone-200">
-                  <select
-                    value={row.bloodGroup || ""}
-                    onChange={(e) => onCellChange(st.srNumber, "bloodGroup", e.target.value)}
-                    className="w-full text-center text-xs font-semibold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60] bg-white"
-                  >
-                    <option value="">—</option>
-                    {["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"].map((bg) => (
-                      <option key={bg} value={bg}>
-                        {bg}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-
-                {/* (13) Height (cm) */}
-                <td className="p-1 border-r border-stone-200">
-                  <input
-                    type="text"
-                    value={row.height || ""}
-                    onChange={(e) => onCellChange(st.srNumber, "height", e.target.value)}
-                    className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                    placeholder="115"
-                  />
-                </td>
-
-                {/* (14) Weight (kg) */}
-                <td className="p-1 border-r border-stone-200">
-                  <input
-                    type="text"
-                    value={row.weight || ""}
-                    onChange={(e) => onCellChange(st.srNumber, "weight", e.target.value)}
-                    className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                    placeholder="20"
-                  />
-                </td>
-
-                {/* (15) Distance from School */}
-                <td className="p-1 border-r border-stone-200">
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={row.distanceFromSchool ?? ""}
-                    onChange={(e) => onCellChange(st.srNumber, "distanceFromSchool", e.target.value)}
-                    className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                    placeholder="2.5"
-                  />
-                </td>
-
-                {/* (16) Father's Qualification */}
-                <td className="p-1 border-r border-stone-200">
-                  <input
-                    type="text"
-                    value={row.fatherQualification || ""}
-                    onChange={(e) => onCellChange(st.srNumber, "fatherQualification", e.target.value)}
-                    className="w-full text-xs py-0.5 px-1.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                    placeholder="Graduate / Post-Grad"
-                  />
-                </td>
-
-                {/* (17) Mother's Qualification */}
-                <td className="p-1 border-r border-stone-300">
-                  <input
-                    type="text"
-                    value={row.motherQualification || ""}
-                    onChange={(e) => onCellChange(st.srNumber, "motherQualification", e.target.value)}
-                    className="w-full text-xs py-0.5 px-1.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                    placeholder="Graduate / Post-Grad"
-                  />
-                </td>
-              </tr>
+                      {tIdx === 0 && (
+                        <SharedStudentMetaCells
+                          srNumber={st.srNumber}
+                          row={row}
+                          rowSpan={termsToDisplay.length}
+                          onCellChange={onCellChange}
+                        />
+                      )}
+                    </tr>
+                  );
+                })}
+              </React.Fragment>
             );
           })
         )}
@@ -1503,7 +1353,7 @@ function FormatAGridTable({
 }
 
 // -------------------------------------------------------------
-// FORMAT B GRID (Classes III to V - Matching Handwritten Ref 1)
+// FORMAT B GRID (Classes III to V — Aligned English & Hindi Lit/Lang)
 // -------------------------------------------------------------
 function FormatBGridTable({
   students,
@@ -1518,119 +1368,65 @@ function FormatBGridTable({
   maxMarksConfig: MaxMarksConfig;
   onCellChange: (srNumber: string, path: string, val: any) => void;
 }) {
-  const subjects = [
-    { key: "English", num: "1", label: "English" },
-    { key: "Hindi", num: "2", label: "Hindi" },
-    { key: "Mathematics", num: "3", label: "Maths" },
-    { key: "Science", num: "4", label: "Science" },
-    { key: "History & Civics", num: "5", label: "History" },
-    { key: "Geography", num: "6", label: "Geography" },
-    { key: "Computer", num: "7", label: "Computer" },
-    { key: "G.Knowledge", num: "8", label: "G.K" },
-    { key: "Sanskrit", num: "9", label: "Sanskrit" },
-    { key: "Art", num: "10", label: "Art" },
-    { key: "P.T.", num: "11", label: "P.T." },
-  ];
-
   const termsToDisplay =
     selectedTerm === "All Terms (Consolidated)"
       ? ["Unit Test 1", "Half Yearly", "Unit Test 2", "Annual"]
       : [selectedTerm];
 
   return (
-    <table className="w-full text-left text-xs border-collapse font-sans min-w-[2200px]">
+    <table className="w-full text-left text-xs border-collapse font-sans min-w-[2350px]">
       <thead className="sticky top-0 bg-stone-100 z-20 shadow-[0_1px_0_0_#d6d3d1]">
         <tr className="border-b border-stone-300 text-stone-700 font-bold uppercase text-[11px] text-center">
-          <th className="sticky left-0 bg-stone-100 z-30 px-3 py-2.5 border-r border-stone-300 min-w-[70px]">
-            S.R. No.
-          </th>
-          <th className="sticky left-[70px] bg-stone-100 z-30 px-2 py-2.5 border-r border-stone-300 min-w-[60px]">
-            Roll No
-          </th>
-          <th className="sticky left-[130px] bg-stone-100 z-30 px-4 py-2.5 border-r-2 border-stone-400 min-w-[170px] text-left">
-            Student Name
-          </th>
-          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[100px] bg-blue-50 text-blue-950">
-            Terms
-          </th>
-
-          {/* Subjects 1 to 11 */}
-          {subjects.map((s) => (
-            <th key={s.key} className="px-2 py-2.5 border-r border-stone-300 min-w-[85px]">
+          <th className="sticky left-0 bg-stone-100 z-30 px-3 py-2.5 border-r border-stone-300 min-w-[70px]">S.R. No.</th>
+          <th className="sticky left-[70px] bg-stone-100 z-30 px-2 py-2.5 border-r border-stone-300 min-w-[60px]">Roll No</th>
+          <th className="sticky left-[130px] bg-stone-100 z-30 px-4 py-2.5 border-r-2 border-stone-400 min-w-[170px] text-left">Student Name</th>
+          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[100px] bg-blue-50 text-blue-950">Terms</th>
+          {FORMAT_B_SUBJECTS.map((s) => (
+            <th key={s.key} className="px-2 py-2.5 border-r border-stone-300 min-w-[82px]">
               ({s.num}) {s.label}
             </th>
           ))}
-
-          {/* Aggregate & Evaluative Columns (12-21) */}
-          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[90px] bg-amber-50/70 text-amber-950 font-black">
-            (12) Total / Max
-          </th>
-          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[85px] bg-amber-50/70 text-amber-950 font-black">
-            (13) % & Grade
-          </th>
-          <th colSpan={2} className="px-2 py-2.5 border-r border-stone-300 min-w-[120px] bg-stone-50">
-            (14) Attendance (Meetings)
-          </th>
-          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[90px] bg-stone-50">
-            (15) Result
-          </th>
-          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[80px] bg-rose-50/60 text-rose-950">
-            (16) Blood Grp
-          </th>
-          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">
-            (17) Ht (cm)
-          </th>
-          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">
-            (18) Wt (kg)
-          </th>
-          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[85px] bg-rose-50/60 text-rose-950">
-            (19) Dist (km)
-          </th>
-          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">
-            (20) Father Qual
-          </th>
-          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">
-            (21) Mother Qual
-          </th>
+          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[90px] bg-amber-50/70 text-amber-950 font-black">Total / Max</th>
+          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[85px] bg-amber-50/70 text-amber-950 font-black">% &amp; Grade</th>
+          <th colSpan={2} className="px-2 py-2.5 border-r border-stone-300 min-w-[120px] bg-stone-50">Attendance</th>
+          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[100px] bg-stone-50">Status</th>
+          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[80px] bg-rose-50/60 text-rose-950">Blood Grp</th>
+          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">Ht (cm)</th>
+          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">Wt (kg)</th>
+          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[85px] bg-rose-50/60 text-rose-950">Dist (km)</th>
+          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">Father Qual</th>
+          <th className="px-2 py-2.5 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">Mother Qual</th>
         </tr>
       </thead>
 
       <tbody className="divide-y divide-stone-300">
         {students.length === 0 ? (
           <tr>
-            <td colSpan={28} className="px-6 py-12 text-center text-stone-500 font-medium">
-              No students found for the selected Class & Filter.
+            <td colSpan={30} className="px-6 py-12 text-center text-stone-500 font-medium">
+              No students found for the selected Class &amp; Session.
             </td>
           </tr>
         ) : (
           students.map((st) => {
             const row = gridData[st.srNumber] || {};
-
             return (
               <React.Fragment key={st.srNumber}>
                 {termsToDisplay.map((term, tIdx) => {
-                  const isUT = term.includes("Unit") || term.includes("UT");
-                  const isHY = term.includes("Half") || term.includes("HY");
-                  const currentMax = isUT
-                    ? term.includes("2")
-                      ? maxMarksConfig.ut2Max
-                      : maxMarksConfig.ut1Max
-                    : isHY
-                    ? maxMarksConfig.halfYearlyMax
-                    : maxMarksConfig.annualMax;
-
-                  // Calculate Row Total & Percentage in real-time
+                  const currentMax = getTermMaxMarks(term, maxMarksConfig, "B");
                   let total = 0;
+                  let totalPossibleMax = 0;
                   let counted = 0;
-                  subjects.forEach((subj) => {
-                    const val = row.marks?.[`${subj.key}__${term}`]?.total;
-                    if (val !== undefined && val !== "" && !isNaN(parseFloat(val))) {
-                      total += parseFloat(val);
+
+                  FORMAT_B_SUBJECTS.forEach((subj) => {
+                    const mObj = row.marks?.[`${subj.key}__${term}`];
+                    const evalRes = evaluateMarkForAggregate(mObj?.total, mObj?.grade, currentMax);
+                    if (evalRes.counted) {
+                      total += evalRes.obtained;
+                      totalPossibleMax += evalRes.max;
                       counted += 1;
                     }
                   });
 
-                  const totalPossibleMax = counted * currentMax;
                   const percentage = totalPossibleMax > 0 ? ((total / totalPossibleMax) * 100).toFixed(1) : "—";
                   const grade = percentage !== "—" ? calculateGradeFromPercentage(parseFloat(percentage)) : "—";
 
@@ -1641,65 +1437,50 @@ function FormatBGridTable({
                         tIdx === termsToDisplay.length - 1 ? "border-b-2 border-stone-400" : "border-b border-stone-200"
                       } hover:bg-blue-50/30 transition-colors`}
                     >
-                      {/* S.R. No (Rowspan if multiple terms) */}
-                      {tIdx === 0 ? (
-                        <td
-                          rowSpan={termsToDisplay.length}
-                          className="sticky left-0 bg-white z-10 px-3 py-2 font-mono font-bold text-stone-900 border-r border-stone-300 text-center align-middle"
-                        >
-                          {st.srNumber}
-                        </td>
-                      ) : null}
+                      {tIdx === 0 && (
+                        <>
+                          <td rowSpan={termsToDisplay.length} className="sticky left-0 bg-white z-10 px-3 py-2 font-mono font-bold text-stone-900 border-r border-stone-300 text-center align-middle">
+                            {st.srNumber}
+                          </td>
+                          <td rowSpan={termsToDisplay.length} className="sticky left-[70px] bg-white z-10 px-1.5 py-2 border-r border-stone-300 text-center align-middle">
+                            <input
+                              type="text"
+                              value={row.rollNumber || ""}
+                              onChange={(e) => onCellChange(st.srNumber, "rollNumber", e.target.value)}
+                              className="w-full text-center text-xs font-mono font-semibold py-0.5 bg-transparent border-0 focus:ring-1 focus:ring-[#0f2e60] rounded"
+                              placeholder="—"
+                            />
+                          </td>
+                          <td rowSpan={termsToDisplay.length} className="sticky left-[130px] bg-white z-10 px-3 py-2 font-semibold text-stone-900 border-r-2 border-stone-400 truncate max-w-[170px] align-middle">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="truncate">{row.fullName || st.fullName}</span>
+                              {row.rank ? (
+                                <span className="text-[9px] font-mono font-black px-1 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 shrink-0">
+                                  #{row.rank}
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                        </>
+                      )}
 
-                      {/* Roll No */}
-                      {tIdx === 0 ? (
-                        <td
-                          rowSpan={termsToDisplay.length}
-                          className="sticky left-[70px] bg-white z-10 px-1.5 py-2 border-r border-stone-300 text-center align-middle"
-                        >
-                          <input
-                            type="text"
-                            value={row.rollNumber || ""}
-                            onChange={(e) => onCellChange(st.srNumber, "rollNumber", e.target.value)}
-                            className="w-full text-center text-xs font-mono font-semibold py-0.5 bg-transparent border-0 focus:ring-1 focus:ring-[#0f2e60] rounded"
-                            placeholder="—"
-                          />
-                        </td>
-                      ) : null}
-
-                      {/* Student Name */}
-                      {tIdx === 0 ? (
-                        <td
-                          rowSpan={termsToDisplay.length}
-                          className="sticky left-[130px] bg-white z-10 px-3 py-2 font-semibold text-stone-900 border-r-2 border-stone-400 truncate max-w-[170px] align-middle"
-                        >
-                          {row.fullName || `${st.firstName} ${st.lastName}`}
-                        </td>
-                      ) : null}
-
-                      {/* Term name tag */}
                       <td className="p-1.5 border-r border-stone-300 font-bold text-stone-700 bg-stone-50/80 text-center">
                         <span className="text-[10px] px-1.5 py-0.5 bg-white rounded border border-stone-300 font-mono">
                           {term}
                         </span>
                       </td>
 
-                      {/* Subjects 1-11 */}
-                      {subjects.map((s) => {
-                        const cellVal = row.marks?.[`${s.key}__${term}`]?.total ?? "";
-                        return (
-                          <td key={s.key} className="p-1 border-r border-stone-200">
-                            <GridInput
-                              value={cellVal}
-                              max={currentMax}
-                              onChange={(v) => onCellChange(st.srNumber, `marks.${s.key}__${term}.total`, v)}
-                              placeholder="0"
-                            />
-                          </td>
-                        );
-                      })}
+                      {FORMAT_B_SUBJECTS.map((s) => (
+                        <td key={s.key} className="p-1 border-r border-stone-200">
+                          <GridInput
+                            value={row.marks?.[`${s.key}__${term}`]?.total ?? ""}
+                            max={currentMax}
+                            onChange={(v) => onCellChange(st.srNumber, `marks.${s.key}__${term}.total`, v)}
+                            placeholder="—"
+                          />
+                        </td>
+                      ))}
 
-                      {/* Total */}
                       <td className="p-1.5 border-r border-stone-200 text-center font-mono font-bold text-stone-900 bg-amber-50/40">
                         {counted > 0 ? (
                           <div className="flex flex-col items-center">
@@ -1709,7 +1490,6 @@ function FormatBGridTable({
                         ) : "—"}
                       </td>
 
-                      {/* Percentage & Grade */}
                       <td className="p-1.5 border-r border-stone-300 text-center font-mono font-bold text-[#0f2e60] bg-amber-50/40">
                         {percentage !== "—" ? (
                           <div className="flex flex-col items-center gap-0.5">
@@ -1719,112 +1499,14 @@ function FormatBGridTable({
                         ) : "—"}
                       </td>
 
-                      {/* Attendance (Spans full student block if multi-term) */}
-                      {tIdx === 0 ? (
-                        <>
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <input
-                              type="number"
-                              value={row.attendancePresent ?? ""}
-                              onChange={(e) => onCellChange(st.srNumber, "attendancePresent", e.target.value)}
-                              className="w-full text-center text-xs font-mono font-bold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="188"
-                            />
-                          </td>
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-300 align-middle">
-                            <input
-                              type="number"
-                              value={row.attendanceTotal ?? ""}
-                              onChange={(e) => onCellChange(st.srNumber, "attendanceTotal", e.target.value)}
-                              className="w-full text-center text-xs font-mono text-stone-500 py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="200"
-                            />
-                          </td>
-
-                          {/* Result */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-300 align-middle">
-                            <input
-                              type="text"
-                              value={row.resultStatus || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "resultStatus", e.target.value)}
-                              className="w-full text-center text-xs font-semibold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="Promoted"
-                            />
-                          </td>
-
-                          {/* Blood Group */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <select
-                              value={row.bloodGroup || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "bloodGroup", e.target.value)}
-                              className="w-full text-center text-xs font-semibold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60] bg-white"
-                            >
-                              <option value="">—</option>
-                              {["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"].map((bg) => (
-                                <option key={bg} value={bg}>
-                                  {bg}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-
-                          {/* Height */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <input
-                              type="text"
-                              value={row.height || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "height", e.target.value)}
-                              className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="128"
-                            />
-                          </td>
-
-                          {/* Weight */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <input
-                              type="text"
-                              value={row.weight || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "weight", e.target.value)}
-                              className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="26"
-                            />
-                          </td>
-
-                          {/* Distance */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={row.distanceFromSchool ?? ""}
-                              onChange={(e) => onCellChange(st.srNumber, "distanceFromSchool", e.target.value)}
-                              className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="3.0"
-                            />
-                          </td>
-
-                          {/* Father Qual */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <input
-                              type="text"
-                              value={row.fatherQualification || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "fatherQualification", e.target.value)}
-                              className="w-full text-xs py-0.5 px-1.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="B.Com / M.A."
-                            />
-                          </td>
-
-                          {/* Mother Qual */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-300 align-middle">
-                            <input
-                              type="text"
-                              value={row.motherQualification || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "motherQualification", e.target.value)}
-                              className="w-full text-xs py-0.5 px-1.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="B.Sc / B.Ed"
-                            />
-                          </td>
-                        </>
-                      ) : null}
+                      {tIdx === 0 && (
+                        <SharedStudentMetaCells
+                          srNumber={st.srNumber}
+                          row={row}
+                          rowSpan={termsToDisplay.length}
+                          onCellChange={onCellChange}
+                        />
+                      )}
                     </tr>
                   );
                 })}
@@ -1838,7 +1520,7 @@ function FormatBGridTable({
 }
 
 // -------------------------------------------------------------
-// FORMAT C GRID (Classes VI to VIII & IX - Matching Handwritten Ref 3)
+// FORMAT C GRID (Classes VI to XII — Aligned English/Hindi Lit/Lang + Maths I/II + PCB)
 // -------------------------------------------------------------
 function FormatCGridTable({
   students,
@@ -1859,104 +1541,50 @@ function FormatCGridTable({
       : [selectedTerm];
 
   return (
-    <table className="w-full text-left text-xs border-collapse font-sans min-w-[2500px]">
+    <table className="w-full text-left text-xs border-collapse font-sans min-w-[2650px]">
       <thead className="sticky top-0 bg-stone-100 z-20 shadow-[0_1px_0_0_#d6d3d1]">
-        {/* Tier 1 Super Headers */}
         <tr className="border-b border-stone-300 text-stone-700 font-bold uppercase text-[11px] text-center">
-          <th className="sticky left-0 bg-stone-100 z-30 px-3 py-2 border-r border-stone-300 min-w-[70px]">
-            S.R. No.
-          </th>
-          <th className="sticky left-[70px] bg-stone-100 z-30 px-2 py-2 border-r border-stone-300 min-w-[60px]">
-            Roll No
-          </th>
-          <th className="sticky left-[130px] bg-stone-100 z-30 px-4 py-2 border-r-2 border-stone-400 min-w-[170px] text-left">
-            Student Name
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[100px] bg-blue-50 text-blue-950">
-            Terms
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[85px]">
-            (1) English
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[85px]">
-            (2) Hindi
-          </th>
-          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 bg-emerald-50/60 text-emerald-950">
-            (3) Maths
-          </th>
-          <th colSpan={3} className="px-2 py-2 border-r border-stone-300 bg-teal-50/60 text-teal-950">
-            (4) Science
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px]">
-            (5) Hist
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px]">
-            (6) Geog
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px]">
-            (7) Com
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px]">
-            (8) G.K
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px]">
-            (9) Sanskrit
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px]">
-            (10) Art
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px]">
-            (11) P.T.
-          </th>
-          {/* Aggregate cols 12-21 */}
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[90px] bg-amber-50/70 text-amber-950 font-black">
-            (12) Total / Max
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[85px] bg-amber-50/70 text-amber-950 font-black">
-            (13) % & Grade
-          </th>
-          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 min-w-[120px] bg-stone-50">
-            (14) Attendance (Single Mtg)
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[90px] bg-stone-50">
-            (15) Result
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px] bg-rose-50/60 text-rose-950">
-            (16) Blood Grp
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">
-            (17) Ht (cm)
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">
-            (18) Wt (kg)
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[85px] bg-rose-50/60 text-rose-950">
-            (19) Dist (km)
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">
-            (20) Father Qual
-          </th>
-          <th className="px-2 py-2 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">
-            (21) Mother Qual
-          </th>
+          <th className="sticky left-0 bg-stone-100 z-30 px-3 py-2 border-r border-stone-300 min-w-[70px]">S.R. No.</th>
+          <th className="sticky left-[70px] bg-stone-100 z-30 px-2 py-2 border-r border-stone-300 min-w-[60px]">Roll No</th>
+          <th className="sticky left-[130px] bg-stone-100 z-30 px-4 py-2 border-r-2 border-stone-400 min-w-[170px] text-left">Student Name</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[100px] bg-blue-50 text-blue-950">Terms</th>
+          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 bg-blue-50/60 text-blue-950">(1) English</th>
+          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 bg-amber-50/60 text-amber-950">(2) Hindi</th>
+          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 bg-emerald-50/60 text-emerald-950">(3) Maths</th>
+          <th colSpan={3} className="px-2 py-2 border-r border-stone-300 bg-teal-50/60 text-teal-950">(4) Science</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px]">(5) Hist</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px]">(6) Geog</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px]">(7) Com</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px]">(8) G.K</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px]">(9) Sanskrit</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px]">(10) Art</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px]">(11) P.T.</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[90px] bg-amber-50/70 text-amber-950 font-black">Total / Max</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[85px] bg-amber-50/70 text-amber-950 font-black">% &amp; Grade</th>
+          <th colSpan={2} className="px-2 py-2 border-r border-stone-300 min-w-[120px] bg-stone-50">Attendance</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[100px] bg-stone-50">Status</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[80px] bg-rose-50/60 text-rose-950">Blood Grp</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">Ht (cm)</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[75px] bg-rose-50/60 text-rose-950">Wt (kg)</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[85px] bg-rose-50/60 text-rose-950">Dist (km)</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">Father Qual</th>
+          <th className="px-2 py-2 border-r border-stone-300 min-w-[120px] bg-indigo-50/60 text-indigo-950">Mother Qual</th>
         </tr>
 
-        {/* Tier 2 Sub-Headers for Maths (I, II) & Science (Phy, Chem, Bio) */}
         <tr className="border-b border-stone-300 text-stone-600 font-semibold text-[10px] text-center bg-stone-50">
           <th className="sticky left-0 bg-stone-100 z-30 border-r border-stone-300" />
           <th className="sticky left-[70px] bg-stone-100 z-30 border-r border-stone-300" />
           <th className="sticky left-[130px] bg-stone-100 z-30 border-r-2 border-stone-400" />
           <th className="border-r border-stone-300" />
-          <th className="border-r border-stone-300" />
-          <th className="border-r border-stone-300" />
-          {/* Maths split */}
+          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[72px]">Lit.</th>
+          <th className="px-1.5 py-1 border-r border-stone-300 min-w-[72px]">Lang.</th>
+          <th className="px-1.5 py-1 border-r border-stone-200 min-w-[72px]">Lit.</th>
+          <th className="px-1.5 py-1 border-r border-stone-300 min-w-[72px]">Lang.</th>
           <th className="px-1.5 py-1 border-r border-stone-200 min-w-[70px]">I</th>
           <th className="px-1.5 py-1 border-r border-stone-300 min-w-[70px]">II</th>
-          {/* Science split */}
           <th className="px-1.5 py-1 border-r border-stone-200 min-w-[70px]">Physics</th>
           <th className="px-1.5 py-1 border-r border-stone-200 min-w-[70px]">Chemistry</th>
           <th className="px-1.5 py-1 border-r border-stone-300 min-w-[70px]">Biology</th>
-          {/* Remaining cols */}
           <th className="border-r border-stone-300" />
           <th className="border-r border-stone-300" />
           <th className="border-r border-stone-300" />
@@ -1966,7 +1594,6 @@ function FormatCGridTable({
           <th className="border-r border-stone-300" />
           <th className="border-r border-stone-300" />
           <th className="border-r border-stone-300" />
-          {/* Attendance */}
           <th className="px-1.5 py-1 border-r border-stone-200 min-w-[60px]">Present</th>
           <th className="px-1.5 py-1 border-r border-stone-300 min-w-[60px]">Total</th>
           <th className="border-r border-stone-300" />
@@ -1982,63 +1609,29 @@ function FormatCGridTable({
       <tbody className="divide-y divide-stone-300">
         {students.length === 0 ? (
           <tr>
-            <td colSpan={30} className="px-6 py-12 text-center text-stone-500 font-medium">
-              No students found for the selected Class & Filter.
+            <td colSpan={33} className="px-6 py-12 text-center text-stone-500 font-medium">
+              No students found for the selected Class &amp; Session.
             </td>
           </tr>
         ) : (
           students.map((st) => {
             const row = gridData[st.srNumber] || {};
-
-            const cSubjects = [
-              "English",
-              "Hindi",
-              "Mathematics- I",
-              "Mathematics- II",
-              "Physics",
-              "Chemistry",
-              "Biology",
-              "History & Civics",
-              "Geography",
-              "Computer",
-              "G.Knowledge",
-              "Sanskrit",
-              "Art",
-              "P.T.",
-            ];
-
             return (
               <React.Fragment key={st.srNumber}>
                 {termsToDisplay.map((term, tIdx) => {
-                  const isUT = term.includes("Unit") || term.includes("UT");
-                  const isHY = term.includes("Half") || term.includes("HY");
-                  const currentMax = isUT
-                    ? term.includes("2")
-                      ? maxMarksConfig.ut2Max
-                      : maxMarksConfig.ut1Max
-                    : isHY
-                    ? maxMarksConfig.halfYearlyMax
-                    : maxMarksConfig.annualMax;
-
-                  const mathsHalf = Math.max(1, Math.round(currentMax / 2));
-                  const scienceThird = Math.max(1, Math.round(currentMax / 3));
-
-                  // Real-time calculation
+                  const currentMax = getTermMaxMarks(term, maxMarksConfig, "C");
                   let total = 0;
                   let totalPossibleMax = 0;
                   let counted = 0;
-                  cSubjects.forEach((subjKey) => {
-                    const val = row.marks?.[`${subjKey}__${term}`]?.total;
-                    if (val !== undefined && val !== "" && !isNaN(parseFloat(val))) {
-                      total += parseFloat(val);
+
+                  FORMAT_C_SUBJECTS.forEach((sub) => {
+                    const mObj = row.marks?.[`${sub.key}__${term}`];
+                    const cellMax = getFormatCSubjectMax(sub.key, currentMax);
+                    const evalRes = evaluateMarkForAggregate(mObj?.total, mObj?.grade, cellMax);
+                    if (evalRes.counted) {
+                      total += evalRes.obtained;
+                      totalPossibleMax += evalRes.max;
                       counted += 1;
-                      if (subjKey.includes("Mathematics")) {
-                        totalPossibleMax += mathsHalf;
-                      } else if (subjKey === "Physics" || subjKey === "Chemistry" || subjKey === "Biology") {
-                        totalPossibleMax += scienceThird;
-                      } else {
-                        totalPossibleMax += currentMax;
-                      }
                     }
                   });
 
@@ -2052,175 +1645,53 @@ function FormatCGridTable({
                         tIdx === termsToDisplay.length - 1 ? "border-b-2 border-stone-400" : "border-b border-stone-200"
                       } hover:bg-blue-50/30 transition-colors`}
                     >
-                      {/* S.R. No */}
-                      {tIdx === 0 ? (
-                        <td
-                          rowSpan={termsToDisplay.length}
-                          className="sticky left-0 bg-white z-10 px-3 py-2 font-mono font-bold text-stone-900 border-r border-stone-300 text-center align-middle"
-                        >
-                          {st.srNumber}
-                        </td>
-                      ) : null}
+                      {tIdx === 0 && (
+                        <>
+                          <td rowSpan={termsToDisplay.length} className="sticky left-0 bg-white z-10 px-3 py-2 font-mono font-bold text-stone-900 border-r border-stone-300 text-center align-middle">
+                            {st.srNumber}
+                          </td>
+                          <td rowSpan={termsToDisplay.length} className="sticky left-[70px] bg-white z-10 px-1.5 py-2 border-r border-stone-300 text-center align-middle">
+                            <input
+                              type="text"
+                              value={row.rollNumber || ""}
+                              onChange={(e) => onCellChange(st.srNumber, "rollNumber", e.target.value)}
+                              className="w-full text-center text-xs font-mono font-semibold py-0.5 bg-transparent border-0 focus:ring-1 focus:ring-[#0f2e60] rounded"
+                              placeholder="—"
+                            />
+                          </td>
+                          <td rowSpan={termsToDisplay.length} className="sticky left-[130px] bg-white z-10 px-3 py-2 font-semibold text-stone-900 border-r-2 border-stone-400 truncate max-w-[170px] align-middle">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="truncate">{row.fullName || st.fullName}</span>
+                              {row.rank ? (
+                                <span className="text-[9px] font-mono font-black px-1 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 shrink-0">
+                                  #{row.rank}
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                        </>
+                      )}
 
-                      {/* Roll No */}
-                      {tIdx === 0 ? (
-                        <td
-                          rowSpan={termsToDisplay.length}
-                          className="sticky left-[70px] bg-white z-10 px-1.5 py-2 border-r border-stone-300 text-center align-middle"
-                        >
-                          <input
-                            type="text"
-                            value={row.rollNumber || ""}
-                            onChange={(e) => onCellChange(st.srNumber, "rollNumber", e.target.value)}
-                            className="w-full text-center text-xs font-mono font-semibold py-0.5 bg-transparent border-0 focus:ring-1 focus:ring-[#0f2e60] rounded"
-                            placeholder="—"
-                          />
-                        </td>
-                      ) : null}
-
-                      {/* Student Name */}
-                      {tIdx === 0 ? (
-                        <td
-                          rowSpan={termsToDisplay.length}
-                          className="sticky left-[130px] bg-white z-10 px-3 py-2 font-semibold text-stone-900 border-r-2 border-stone-400 truncate max-w-[170px] align-middle"
-                        >
-                          {row.fullName || `${st.firstName} ${st.lastName}`}
-                        </td>
-                      ) : null}
-
-                      {/* Term Name */}
                       <td className="p-1.5 border-r border-stone-300 font-bold text-stone-700 bg-stone-50/80 text-center">
                         <span className="text-[10px] px-1.5 py-0.5 bg-white rounded border border-stone-300 font-mono">
                           {term}
                         </span>
                       </td>
 
-                      {/* (1) English */}
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`English__${term}`]?.total ?? ""}
-                          max={currentMax}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.English__${term}.total`, v)}
-                        />
-                      </td>
+                      {FORMAT_C_SUBJECTS.map((sub) => {
+                        const cellMax = getFormatCSubjectMax(sub.key, currentMax);
+                        return (
+                          <td key={sub.key} className="p-1 border-r border-stone-200">
+                            <GridInput
+                              value={row.marks?.[`${sub.key}__${term}`]?.total ?? ""}
+                              max={cellMax}
+                              onChange={(v) => onCellChange(st.srNumber, `marks.${sub.key}__${term}.total`, v)}
+                              placeholder="—"
+                            />
+                          </td>
+                        );
+                      })}
 
-                      {/* (2) Hindi */}
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`Hindi__${term}`]?.total ?? ""}
-                          max={currentMax}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.Hindi__${term}.total`, v)}
-                        />
-                      </td>
-
-                      {/* (3) Maths I & II */}
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`Mathematics- I__${term}`]?.total ?? ""}
-                          max={mathsHalf}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.Mathematics- I__${term}.total`, v)}
-                          placeholder="I"
-                        />
-                      </td>
-                      <td className="p-1 border-r border-stone-300">
-                        <GridInput
-                          value={row.marks?.[`Mathematics- II__${term}`]?.total ?? ""}
-                          max={mathsHalf}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.Mathematics- II__${term}.total`, v)}
-                          placeholder="II"
-                        />
-                      </td>
-
-                      {/* (4) Science (Physics, Chemistry, Biology) */}
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`Physics__${term}`]?.total ?? ""}
-                          max={scienceThird}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.Physics__${term}.total`, v)}
-                          placeholder="Phy"
-                        />
-                      </td>
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`Chemistry__${term}`]?.total ?? ""}
-                          max={scienceThird}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.Chemistry__${term}.total`, v)}
-                          placeholder="Chem"
-                        />
-                      </td>
-                      <td className="p-1 border-r border-stone-300">
-                        <GridInput
-                          value={row.marks?.[`Biology__${term}`]?.total ?? ""}
-                          max={scienceThird}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.Biology__${term}.total`, v)}
-                          placeholder="Bio"
-                        />
-                      </td>
-
-                      {/* (5) Hist */}
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`History & Civics__${term}`]?.total ?? ""}
-                          max={currentMax}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.History & Civics__${term}.total`, v)}
-                        />
-                      </td>
-
-                      {/* (6) Geog */}
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`Geography__${term}`]?.total ?? ""}
-                          max={currentMax}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.Geography__${term}.total`, v)}
-                        />
-                      </td>
-
-                      {/* (7) Com */}
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`Computer__${term}`]?.total ?? ""}
-                          max={currentMax}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.Computer__${term}.total`, v)}
-                        />
-                      </td>
-
-                      {/* (8) GK */}
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`G.Knowledge__${term}`]?.total ?? ""}
-                          max={currentMax}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.G.Knowledge__${term}.total`, v)}
-                        />
-                      </td>
-
-                      {/* (9) Sanskrit */}
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`Sanskrit__${term}`]?.total ?? ""}
-                          max={currentMax}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.Sanskrit__${term}.total`, v)}
-                        />
-                      </td>
-
-                      {/* (10) Art */}
-                      <td className="p-1 border-r border-stone-200">
-                        <GridInput
-                          value={row.marks?.[`Art__${term}`]?.total ?? ""}
-                          max={currentMax}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.Art__${term}.total`, v)}
-                        />
-                      </td>
-
-                      {/* (11) PT */}
-                      <td className="p-1 border-r border-stone-300">
-                        <GridInput
-                          value={row.marks?.[`P.T.__${term}`]?.total ?? ""}
-                          max={currentMax}
-                          onChange={(v) => onCellChange(st.srNumber, `marks.P.T.__${term}.total`, v)}
-                        />
-                      </td>
-
-                      {/* (12) Total */}
                       <td className="p-1.5 border-r border-stone-200 text-center font-mono font-bold text-stone-900 bg-amber-50/40">
                         {counted > 0 ? (
                           <div className="flex flex-col items-center">
@@ -2230,7 +1701,6 @@ function FormatCGridTable({
                         ) : "—"}
                       </td>
 
-                      {/* (13) Percentage */}
                       <td className="p-1.5 border-r border-stone-300 text-center font-mono font-bold text-[#0f2e60] bg-amber-50/40">
                         {percentage !== "—" ? (
                           <div className="flex flex-col items-center gap-0.5">
@@ -2240,112 +1710,14 @@ function FormatCGridTable({
                         ) : "—"}
                       </td>
 
-                      {/* (14) - (21) Evaluative Spanned block */}
-                      {tIdx === 0 ? (
-                        <>
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <input
-                              type="number"
-                              value={row.attendancePresent ?? ""}
-                              onChange={(e) => onCellChange(st.srNumber, "attendancePresent", e.target.value)}
-                              className="w-full text-center text-xs font-mono font-bold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="188"
-                            />
-                          </td>
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-300 align-middle">
-                            <input
-                              type="number"
-                              value={row.attendanceTotal ?? ""}
-                              onChange={(e) => onCellChange(st.srNumber, "attendanceTotal", e.target.value)}
-                              className="w-full text-center text-xs font-mono text-stone-500 py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="200"
-                            />
-                          </td>
-
-                          {/* Result */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-300 align-middle">
-                            <input
-                              type="text"
-                              value={row.resultStatus || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "resultStatus", e.target.value)}
-                              className="w-full text-center text-xs font-semibold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="Promoted"
-                            />
-                          </td>
-
-                          {/* Blood Group */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <select
-                              value={row.bloodGroup || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "bloodGroup", e.target.value)}
-                              className="w-full text-xs font-bold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60] bg-transparent"
-                            >
-                              <option value="">—</option>
-                              {["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"].map((bg) => (
-                                <option key={bg} value={bg}>
-                                  {bg}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-
-                          {/* Height */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <input
-                              type="text"
-                              value={row.height || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "height", e.target.value)}
-                              className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="142"
-                            />
-                          </td>
-
-                          {/* Weight */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <input
-                              type="text"
-                              value={row.weight || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "weight", e.target.value)}
-                              className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="34"
-                            />
-                          </td>
-
-                          {/* Distance */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={row.distanceFromSchool ?? ""}
-                              onChange={(e) => onCellChange(st.srNumber, "distanceFromSchool", e.target.value)}
-                              className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="4.2"
-                            />
-                          </td>
-
-                          {/* Father Qual */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-200 align-middle">
-                            <input
-                              type="text"
-                              value={row.fatherQualification || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "fatherQualification", e.target.value)}
-                              className="w-full text-xs py-0.5 px-1.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="B.Tech / M.B.A."
-                            />
-                          </td>
-
-                          {/* Mother Qual */}
-                          <td rowSpan={termsToDisplay.length} className="p-1 border-r border-stone-300 align-middle">
-                            <input
-                              type="text"
-                              value={row.motherQualification || ""}
-                              onChange={(e) => onCellChange(st.srNumber, "motherQualification", e.target.value)}
-                              className="w-full text-xs py-0.5 px-1.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
-                              placeholder="M.Sc / Ph.D"
-                            />
-                          </td>
-                        </>
-                      ) : null}
+                      {tIdx === 0 && (
+                        <SharedStudentMetaCells
+                          srNumber={st.srNumber}
+                          row={row}
+                          rowSpan={termsToDisplay.length}
+                          onCellChange={onCellChange}
+                        />
+                      )}
                     </tr>
                   );
                 })}
@@ -2359,22 +1731,141 @@ function FormatCGridTable({
 }
 
 // -------------------------------------------------------------
-// Excel-like input helper with clean minimalist borders & font
+// Shared Attendance, Result Status, Physical Stats & Parent Quals
+// -------------------------------------------------------------
+function SharedStudentMetaCells({
+  srNumber,
+  row,
+  rowSpan,
+  onCellChange,
+}: {
+  srNumber: string;
+  row: any;
+  rowSpan: number;
+  onCellChange: (srNumber: string, path: string, val: any) => void;
+}) {
+  return (
+    <>
+      <td rowSpan={rowSpan} className="p-1 border-r border-stone-200 align-middle">
+        <input
+          type="number"
+          value={row.attendancePresent ?? ""}
+          onChange={(e) => onCellChange(srNumber, "attendancePresent", e.target.value)}
+          className="w-full text-center text-xs font-mono font-bold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
+          placeholder="—"
+        />
+      </td>
+      <td rowSpan={rowSpan} className="p-1 border-r border-stone-300 align-middle">
+        <input
+          type="number"
+          value={row.attendanceTotal ?? ""}
+          onChange={(e) => onCellChange(srNumber, "attendanceTotal", e.target.value)}
+          className="w-full text-center text-xs font-mono text-stone-500 py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
+          placeholder="200"
+        />
+      </td>
+      <td rowSpan={rowSpan} className="p-1 border-r border-stone-300 align-middle">
+        <select
+          value={row.resultStatus || "ENROLLED"}
+          onChange={(e) => onCellChange(srNumber, "resultStatus", e.target.value)}
+          className="w-full text-center text-[11px] font-bold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60] bg-white"
+        >
+          <option value="ENROLLED">Enrolled</option>
+          <option value="PROMOTED">Promoted</option>
+          <option value="DETAINED">Detained</option>
+          <option value="PASSED_OUT">Passed Out</option>
+          {row.resultStatus &&
+            !["ENROLLED", "PROMOTED", "DETAINED", "PASSED_OUT"].includes(row.resultStatus) && (
+              <option value={row.resultStatus}>{row.resultStatus}</option>
+            )}
+        </select>
+      </td>
+      <td rowSpan={rowSpan} className="p-1 border-r border-stone-200 align-middle">
+        <select
+          value={row.bloodGroup || ""}
+          onChange={(e) => onCellChange(srNumber, "bloodGroup", e.target.value)}
+          className="w-full text-center text-xs font-semibold py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60] bg-white"
+        >
+          <option value="">—</option>
+          {["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"].map((bg) => (
+            <option key={bg} value={bg}>
+              {bg}
+            </option>
+          ))}
+        </select>
+      </td>
+      <td rowSpan={rowSpan} className="p-1 border-r border-stone-200 align-middle">
+        <input
+          type="text"
+          value={row.height || ""}
+          onChange={(e) => onCellChange(srNumber, "height", e.target.value)}
+          className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
+          placeholder="—"
+        />
+      </td>
+      <td rowSpan={rowSpan} className="p-1 border-r border-stone-200 align-middle">
+        <input
+          type="text"
+          value={row.weight || ""}
+          onChange={(e) => onCellChange(srNumber, "weight", e.target.value)}
+          className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
+          placeholder="—"
+        />
+      </td>
+      <td rowSpan={rowSpan} className="p-1 border-r border-stone-200 align-middle">
+        <input
+          type="number"
+          step="0.1"
+          value={row.distanceFromSchool ?? ""}
+          onChange={(e) => onCellChange(srNumber, "distanceFromSchool", e.target.value)}
+          className="w-full text-center text-xs font-mono py-0.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
+          placeholder="—"
+        />
+      </td>
+      <td rowSpan={rowSpan} className="p-1 border-r border-stone-200 align-middle">
+        <input
+          type="text"
+          value={row.fatherQualification || ""}
+          onChange={(e) => onCellChange(srNumber, "fatherQualification", e.target.value)}
+          className="w-full text-xs py-0.5 px-1.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
+          placeholder="Qualification"
+        />
+      </td>
+      <td rowSpan={rowSpan} className="p-1 border-r border-stone-300 align-middle">
+        <input
+          type="text"
+          value={row.motherQualification || ""}
+          onChange={(e) => onCellChange(srNumber, "motherQualification", e.target.value)}
+          className="w-full text-xs py-0.5 px-1.5 border border-stone-200 rounded focus:ring-1 focus:ring-[#0f2e60]"
+          placeholder="Qualification"
+        />
+      </td>
+    </>
+  );
+}
+
+// -------------------------------------------------------------
+// Excel-like input helper supporting numeric scores, AB/ML & Format A letter grades
 // -------------------------------------------------------------
 function GridInput({
   value,
   onChange,
   max,
+  allowLetterGrades = false,
   placeholder = "—",
 }: {
   value: string | number;
   onChange: (val: string) => void;
   max?: number;
+  allowLetterGrades?: boolean;
   placeholder?: string;
 }) {
-  const num = typeof value === "number" ? value : parseFloat(String(value));
+  const strVal = value !== undefined && value !== null ? String(value).trim().toUpperCase() : "";
+  const isCode = VALID_ATTENDANCE_CODES.has(strVal) || (allowLetterGrades && VALID_LETTER_GRADES.has(strVal));
+  const num = !isCode && strVal !== "" ? parseFloat(strVal) : NaN;
   const isNegative = !isNaN(num) && num < 0;
   const isOverMax = max !== undefined && !isNaN(num) && num > max;
+  const isAbsent = strVal === "AB" || strVal === "ABSENT";
   const isInvalid = isNegative || isOverMax;
 
   return (
@@ -2392,11 +1883,15 @@ function GridInput({
             ? "Marks cannot be negative"
             : isOverMax
             ? `Marks cannot exceed max marks (${max})`
+            : isAbsent
+            ? "Absent (counts as 0 out of max marks in denominator)"
             : undefined
         }
         className={`w-full text-center text-xs font-mono py-1 px-1 border rounded transition-colors focus:outline-none ${
           isInvalid
             ? "border-red-500 bg-red-50 text-red-800 font-bold ring-1 ring-red-400"
+            : isAbsent
+            ? "border-amber-400 bg-amber-50 text-amber-800 font-bold"
             : "border-stone-200 bg-white hover:border-stone-400 focus:border-[#0f2e60] focus:ring-1 focus:ring-[#0f2e60]"
         }`}
         placeholder={placeholder}

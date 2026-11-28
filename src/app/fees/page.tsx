@@ -1,7 +1,8 @@
 import React from "react";
 import Link from "next/link";
-import prisma from "@/lib/prisma";
+import { getFeesDashboardData } from "@/actions/feeActions";
 import { FeesDashboardClient } from "@/components/fees/FeesDashboardClient";
+import { formatINR } from "@/lib/feeLedger";
 import {
   ArrowLeft,
   IndianRupee,
@@ -9,98 +10,28 @@ import {
   AlertTriangle,
   CheckCircle2,
   TrendingUp,
+  Wallet,
 } from "lucide-react";
 
+export const dynamic = "force-dynamic";
+
 export const metadata = {
-  title: "Fees & Dues Management | School ERP",
-  description: "Monthly fee management — collect installments, track concessions, manage overdue payments, and generate receipts.",
+  title: "Fees & Dues Management | Town Hall Public High School",
+  description:
+    "Monthly fee management — collect installments, track concessions, manage overdue arrears, void/clear payments, and generate verifiable receipts.",
 };
 
-// Helper: compute overdue dynamically at query time (offline-safe, no cron)
-function computeLateFineForMonth(
-  monthLabel: string,
-  lateFeeRate: number,
-  alreadyPaid: boolean
-): { isOverdue: boolean; fineAmount: number } {
-  if (alreadyPaid) return { isOverdue: false, fineAmount: 0 };
-  try {
-    const date = new Date(`1 ${monthLabel}`);
-    if (isNaN(date.getTime())) return { isOverdue: false, fineAmount: 0 };
-    const dueDate = new Date(date.getFullYear(), date.getMonth(), 10);
-    const today = new Date();
-    if (today <= dueDate) return { isOverdue: false, fineAmount: 0 };
-    const monthsOverdue = Math.max(
-      1,
-      (today.getFullYear() - dueDate.getFullYear()) * 12 +
-        (today.getMonth() - dueDate.getMonth())
-    );
-    return { isOverdue: true, fineAmount: monthsOverdue * lateFeeRate };
-  } catch {
-    return { isOverdue: false, fineAmount: 0 };
-  }
-}
-
 export default async function FeesPage() {
-  const now = new Date();
-  const currentMonthLabel = now.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
-
-  // Fetch all fee profiles with their payments
-  const profiles = await prisma.studentFeeProfile.findMany({
-    include: {
-      student: {
-        select: { firstName: true, lastName: true, srNumber: true, photoPath: true },
-      },
-      payments: {
-        where: { status: { not: "BOUNCED" } },
-        orderBy: { paymentDate: "desc" },
-      },
-    },
-    orderBy: { createdAt: "desc" },
-  });
-
-  // Enrich with overdue status (dynamic at query time)
-  const enriched = profiles.map((profile) => {
-    const paidMonths = new Set(profile.payments.map((p) => p.monthCovered));
-    const currentMonthPaid = paidMonths.has(currentMonthLabel);
-    const { isOverdue, fineAmount } = computeLateFineForMonth(
-      currentMonthLabel,
-      profile.lateFeeRatePerMonth,
-      currentMonthPaid
-    );
-    const totalCollected = profile.payments.reduce((s, p) => s + p.totalPaid, 0);
-    return {
-      ...profile,
-      currentMonthPaid,
-      isOverdueNow: isOverdue,
-      suggestedLateFine: isOverdue ? fineAmount : 0,
-      totalCollected,
-      paidMonthsList: Array.from(paidMonths),
-    };
-  });
-
-  // Recent payments (global, last 30)
-  const recentPayments = await prisma.feePayment.findMany({
-    take: 30,
-    orderBy: { paymentDate: "desc" },
-    where: { status: { not: "BOUNCED" } },
-  });
-
-  // All students (for assigning fee profiles to new students)
-  const allStudents = await prisma.student.findMany({
-    select: {
-      srNumber: true,
-      firstName: true,
-      lastName: true,
-      academicSessions: { orderBy: { createdAt: "desc" }, take: 1 },
-    },
-    orderBy: { firstName: "asc" },
-  });
-
-  // Stats
-  const totalStudents = enriched.length;
-  const totalOverdue = enriched.filter((p) => p.isOverdueNow).length;
-  const totalPaidThisMonth = enriched.filter((p) => p.currentMonthPaid).length;
-  const totalCollectionAllTime = enriched.reduce((s, p) => s + p.totalCollected, 0);
+  const data = await getFeesDashboardData();
+  const {
+    profiles,
+    recentPayments,
+    allStudents,
+    settings,
+    stats,
+    currentMonthLabel,
+    isDirector,
+  } = data;
 
   return (
     <div className="min-h-screen bg-zinc-950 font-sans text-zinc-100 pb-20">
@@ -115,7 +46,12 @@ export default async function FeesPage() {
             <span className="text-zinc-600">/</span>
             <span className="font-bold text-zinc-200">Fees &amp; Dues</span>
           </div>
-          <span className="text-zinc-500 font-mono hidden sm:block">{currentMonthLabel}</span>
+          <div className="flex items-center gap-3 text-zinc-400 font-mono">
+            <span className="hidden sm:inline bg-zinc-950 border border-zinc-800 px-2 py-0.5 rounded text-[11px]">
+              Session: {settings.activeSessionYear}
+            </span>
+            <span className="text-zinc-500 hidden sm:block">{currentMonthLabel}</span>
+          </div>
         </div>
       </div>
 
@@ -128,26 +64,67 @@ export default async function FeesPage() {
             </div>
             <div>
               <h1 className="text-2xl font-bold text-zinc-100 font-serif">Fees &amp; Dues</h1>
-              <p className="text-xs text-zinc-500">Monthly fee collection, concessions, late fines, and payment receipts</p>
+              <p className="text-xs text-zinc-500">
+                Session-aware fee ledgers, partial-payment tracking, concessions, late fines &amp; verifiable receipts
+              </p>
             </div>
           </div>
         </div>
 
         {/* Stats row */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
           {[
-            { label: "Fee Profiles", value: totalStudents, icon: Users, color: "text-blue-400", bg: "bg-blue-950/40 border-blue-800/60" },
-            { label: "Overdue Now", value: totalOverdue, icon: AlertTriangle, color: totalOverdue > 0 ? "text-red-400" : "text-zinc-500", bg: totalOverdue > 0 ? "bg-red-950/40 border-red-800/60" : "bg-zinc-900/40 border-zinc-800/60" },
-            { label: `Paid (${currentMonthLabel.split(" ")[0]})`, value: totalPaidThisMonth, icon: CheckCircle2, color: "text-emerald-400", bg: "bg-emerald-950/40 border-emerald-800/60" },
-            { label: "Total Collection", value: `₹${totalCollectionAllTime.toLocaleString("en-IN")}`, icon: TrendingUp, color: "text-amber-400", bg: "bg-amber-950/40 border-amber-800/60" },
+            {
+              label: "Active Fee Profiles",
+              value: stats.totalStudentsWithFees,
+              icon: Users,
+              color: "text-blue-400",
+              bg: "bg-blue-950/40 border-blue-800/60",
+            },
+            {
+              label: "Overdue Accounts",
+              value: stats.totalOverdue,
+              icon: AlertTriangle,
+              color: stats.totalOverdue > 0 ? "text-red-400" : "text-zinc-500",
+              bg:
+                stats.totalOverdue > 0
+                  ? "bg-red-950/40 border-red-800/60"
+                  : "bg-zinc-900/40 border-zinc-800/60",
+            },
+            {
+              label: `Fully Paid (${currentMonthLabel.split(" ")[0]})`,
+              value: stats.totalPaidThisMonth,
+              icon: CheckCircle2,
+              color: "text-emerald-400",
+              bg: "bg-emerald-950/40 border-emerald-800/60",
+            },
+            {
+              label: "Pending Dues (YTD)",
+              value: formatINR(stats.totalPendingYtd),
+              icon: Wallet,
+              color: stats.totalPendingYtd > 0 ? "text-rose-400" : "text-emerald-400",
+              bg:
+                stats.totalPendingYtd > 0
+                  ? "bg-rose-950/40 border-rose-800/60"
+                  : "bg-emerald-950/40 border-emerald-800/60",
+            },
+            {
+              label: "Total Collected",
+              value: formatINR(stats.totalCollectionAllTime),
+              icon: TrendingUp,
+              color: "text-amber-400",
+              bg: "bg-amber-950/40 border-amber-800/60",
+            },
           ].map((stat) => (
             <div key={stat.label} className={`rounded-2xl border ${stat.bg} p-4 flex items-center gap-3`}>
-              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${stat.bg}`}>
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${stat.bg}`}>
                 <stat.icon className={`w-4.5 h-4.5 ${stat.color}`} />
               </div>
-              <div>
-                <p className={`text-xl font-bold font-mono ${stat.color}`}>{stat.value}</p>
-                <p className="text-[10px] text-zinc-500">{stat.label}</p>
+              <div className="min-w-0">
+                <p className={`text-lg sm:text-xl font-bold font-mono truncate ${stat.color}`}>
+                  {stat.value}
+                </p>
+                <p className="text-[10px] text-zinc-400 truncate">{stat.label}</p>
               </div>
             </div>
           ))}
@@ -155,10 +132,12 @@ export default async function FeesPage() {
 
         {/* Client interactive dashboard */}
         <FeesDashboardClient
-          profiles={enriched}
+          profiles={profiles}
           recentPayments={recentPayments}
           allStudents={allStudents}
+          settings={settings}
           currentMonthLabel={currentMonthLabel}
+          isDirector={isDirector}
         />
       </main>
     </div>

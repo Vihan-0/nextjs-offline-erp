@@ -9,7 +9,10 @@ import {
   generateVerificationQRDataUrl,
 } from "@/lib/document-security";
 import { parseSessionStartYear } from "@/lib/classHierarchy";
+import { formatStudentFullName } from "@/lib/studentName";
 import { AlertCircle, ArrowLeft, PlusCircle } from "lucide-react";
+
+export const dynamic = "force-dynamic";
 
 interface PageProps {
   params: Promise<{
@@ -217,6 +220,7 @@ export default async function SRFrontPageServer({ params }: PageProps) {
   const parentPhotoPath = father?.parentPhotoPath || mother?.parentPhotoPath || primaryParent?.parentPhotoPath || null;
 
   const decryptedStudentAadhar = student.aadharNumber ? decryptData(student.aadharNumber) : null;
+  const decryptedApaarId = student.apaarId ? decryptData(student.apaarId) : null;
   const decryptedFatherAadhar = father?.aadharNumber ? decryptData(father.aadharNumber) : null;
   const decryptedMotherAadhar = mother?.aadharNumber ? decryptData(mother.aadharNumber) : null;
 
@@ -232,12 +236,18 @@ export default async function SRFrontPageServer({ params }: PageProps) {
   const sessionYear = student.admissionSession || firstSession?.sessionYear || "2026-2027";
   const admissionDateFormatted = formatDateFormatted(student.admissionDate || student.createdAt);
 
+  const studentFullName = formatStudentFullName(
+    student.firstName,
+    student.middleName,
+    student.lastName
+  );
+
   // Deterministic Cryptographic Anti-Tamper Trace Code
   const traceCode = generateDeterministicTraceCode(
     {
       documentType: "SR_FRONT_PAGE",
       srNumber: student.srNumber,
-      studentName: `${student.firstName} ${student.lastName}`.trim(),
+      studentName: studentFullName,
       dateOfBirth: student.dateOfBirth?.toISOString() || null,
       className: admissionClass,
       sessionYear,
@@ -258,7 +268,7 @@ export default async function SRFrontPageServer({ params }: PageProps) {
       traceCode,
       details: JSON.stringify({
         documentTitle: "Scholar Register Master Front Folio",
-        studentName: `${student.firstName} ${student.lastName}`.trim(),
+        studentName: studentFullName,
         fatherName,
         motherName,
         admissionClass,
@@ -275,7 +285,7 @@ export default async function SRFrontPageServer({ params }: PageProps) {
     admissionDateFormatted,
     admissionClass,
     sessionYear,
-    studentName: `${student.firstName} ${student.lastName}`.trim(),
+    studentName: studentFullName,
     dateOfBirthFormatted: formatDateFormatted(student.dateOfBirth),
     dateOfBirthWords: formatDateInWords(student.dateOfBirth),
     gender: student.gender,
@@ -286,7 +296,7 @@ export default async function SRFrontPageServer({ params }: PageProps) {
     distanceFromSchool: student.distanceFromSchool || undefined,
     studentAadharNumber: decryptedStudentAadhar ? decryptedStudentAadhar.replace(/(\d{4})(?=\d)/g, "$1 ") : undefined,
     studentPenNumber: student.penNumber || undefined,
-    studentApaarId: student.apaarId || undefined,
+    studentApaarId: decryptedApaarId || undefined,
     photoPath: student.photoPath,
 
     fatherName,

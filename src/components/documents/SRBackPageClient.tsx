@@ -62,7 +62,7 @@ export function SRBackPageClient({ student }: SRBackPageClientProps) {
   });
 
   const handleCopy = async () => {
-    const text = `S.R. Back Page: ${student.studentName} (Scholar No: ${student.srNumber}, Recorded Sessions: ${student.sessions.filter(s => s.isRecorded).length}/13 Years)`;
+    const text = `S.R. Back Page: ${student.studentName} (Scholar No: ${student.srNumber}, Recorded Sessions: ${student.sessions.filter(s => s.isRecorded).length}/${totalRowSlots} Years)`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -73,6 +73,7 @@ export function SRBackPageClient({ student }: SRBackPageClientProps) {
   };
 
   const recordedCount = student.sessions.filter((s) => s.isRecorded).length;
+  const totalRowSlots = Math.max(13, student.sessions.length);
 
   return (
     <div className="min-h-screen bg-zinc-950 flex flex-col font-sans text-zinc-100 pb-16 vector-grid-lines">
@@ -215,7 +216,7 @@ export function SRBackPageClient({ student }: SRBackPageClientProps) {
                 <ul className="list-disc list-inside space-y-0.5 text-zinc-400">
                   <li>Ensure <strong>Background Graphics</strong> is checked in the browser print dialog.</li>
                   <li>Set Margins to <strong>None / Minimum</strong> for 1:1 precision.</li>
-                  <li>Blank ruled rows (up to Year 10) remain ready for annual manual endorsements or future digital re-prints.</li>
+                  <li>Blank ruled rows (up to Year {totalRowSlots}) remain ready for annual manual endorsements or future digital re-prints.</li>
                 </ul>
               </div>
             </div>
@@ -233,7 +234,7 @@ export function SRBackPageClient({ student }: SRBackPageClientProps) {
                   Scholar Folio Overview
                 </h3>
                 <span className="text-xs font-semibold px-2.5 py-0.5 bg-emerald-950/60 text-emerald-300 rounded-full border border-emerald-800/60 font-mono">
-                  {recordedCount} / 10 Years
+                  {recordedCount} / {totalRowSlots} Years
                 </span>
               </div>
 
@@ -343,13 +344,19 @@ export function SRBackPageClient({ student }: SRBackPageClientProps) {
                           </span>
                           <span
                             className={`font-bold px-2 py-0.5 rounded text-[10px] uppercase ${
-                              sess.resultStatus?.toLowerCase().includes("promoted") ||
-                              sess.resultStatus?.toLowerCase().includes("pass")
+                              sess.resultStatus?.toLowerCase().includes("detain") ||
+                              sess.resultStatus?.toLowerCase().includes("repeat")
+                                ? "bg-red-950/60 text-red-300 border border-red-800/60"
+                                : sess.resultStatus?.toLowerCase().includes("passed out") ||
+                                  sess.resultStatus?.toLowerCase() === "passed_out"
+                                ? "bg-purple-950/60 text-purple-300 border border-purple-800/60"
+                                : sess.resultStatus?.toLowerCase().includes("promoted") ||
+                                  sess.resultStatus?.toLowerCase().includes("pass")
                                 ? "bg-emerald-950/60 text-emerald-300 border border-emerald-800/60"
                                 : "bg-zinc-800 text-zinc-300"
                             }`}
                           >
-                            {sess.resultStatus || "Promoted"}
+                            {sess.resultStatus && sess.resultStatus !== "—" ? sess.resultStatus : "Enrolled"}
                           </span>
                         </div>
                       </div>

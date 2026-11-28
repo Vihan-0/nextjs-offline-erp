@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ShieldCheck,
@@ -10,22 +11,39 @@ import {
   ChevronUp,
   User,
   ArrowRight,
+  ArrowLeft,
   Clock,
   FileText,
   AlertTriangle,
   Loader2,
+  ExternalLink,
 } from "lucide-react";
 import { approveEditRequest, rejectEditRequest } from "@/actions/editRequestActions";
+import { getEnclosureUrl } from "@/lib/enclosures";
+import { formatStudentFullName } from "@/lib/studentName";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type EditRequest = any;
 
 interface ApprovalsClientProps {
   requests: EditRequest[];
+  pendingAdmissionsCount?: number;
+  approvedScholarsCount?: number;
+  tcArchiveCount?: number;
+}
+
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
 }
 
 const FIELD_LABELS: Record<string, string> = {
   firstName: "First Name",
+  middleName: "Middle Name",
   lastName: "Last Name",
   dateOfBirth: "Date of Birth",
   gender: "Gender",
@@ -39,33 +57,60 @@ const FIELD_LABELS: Record<string, string> = {
   currentAddress: "Current Address",
   permanentAddress: "Permanent Address",
   aadharNumber: "Aadhaar Number",
+  penNumber: "UDISE+ PEN Number",
+  apaarId: "APAAR ID",
+  admissionDate: "Admission Date",
+  admissionClass: "Class of Admission",
+  admissionSession: "Admission Session",
   motherIncome: "Mother's Income (₹)",
   fatherName: "Father's Name",
   fatherPhone: "Father's Phone",
   fatherOccupation: "Father's Occupation",
   fatherEducation: "Father's Qualification",
   fatherIncome: "Father's Income (₹)",
+  fatherAadhar: "Father's Aadhaar Number",
   motherName: "Mother's Name",
   motherPhone: "Mother's Phone",
   motherOccupation: "Mother's Occupation",
   motherEducation: "Mother's Qualification",
+  motherAadhar: "Mother's Aadhaar Number",
+  parentPan: "Parent PAN Number",
   address: "Residential Address",
   className: "Class",
   sessionYear: "Session Year",
+  miscDoc1Title: "Misc Document 1 Title",
+  miscDoc2Title: "Misc Document 2 Title",
+  miscDoc3Title: "Misc Document 3 Title",
+  miscDoc4Title: "Misc Document 4 Title",
   tcNumber: "TC Serial Number",
+  customTcNumber: "Custom TC Number",
   leavingClass: "Class of Leaving",
   leavingDate: "Date of Leaving",
   reasonForLeaving: "Reason for Leaving",
   conduct: "Character & Conduct",
   promotedTo: "Promoted to Class",
   feeDuesStatus: "Fee Dues Status",
+  pendingFeeAmount: "Live Pending Fees (₹)",
+  overdueMonthsCount: "Overdue Fee Months",
+  allowPendingFeesOverride: "Pending Fee Override Acknowledged",
+  issuedBy: "Issued By",
+  yearsStudied: "Years Studied",
   remarks: "Office Remarks",
+  sourceSessionYear: "Source Session",
+  sourceClass: "Source Class",
+  targetSessionYear: "Target Session",
+  carryForwardFeeArrears: "Roll Over Fee Arrears",
+  summary: "Batch Summary",
+  promotedCount: "Promoted Count",
+  detainedCount: "Detained Count",
+  passedOutCount: "Passed Out Count",
 };
 
 function getExistingValue(student: EditRequest["student"], key: string): string {
   // Direct student fields
   const directMap: Record<string, string> = {
     firstName: student.firstName || "",
+    middleName: student.middleName || "",
     lastName: student.lastName || "",
     dateOfBirth: student.dateOfBirth ? new Date(student.dateOfBirth).toLocaleDateString("en-IN") : "",
     gender: student.gender || "",
@@ -79,7 +124,16 @@ function getExistingValue(student: EditRequest["student"], key: string): string 
     currentAddress: student.currentAddress || "",
     permanentAddress: student.permanentAddress || "",
     aadharNumber: student.aadharNumber ? "••••-••••-••••" : "",
+    penNumber: student.penNumber || "",
+    apaarId: student.apaarId || "",
+    admissionDate: student.admissionDate ? new Date(student.admissionDate).toLocaleDateString("en-IN") : "",
+    admissionClass: student.admissionClass || "",
+    admissionSession: student.admissionSession || "",
     motherIncome: student.motherIncome?.toString() || "",
+    miscDoc1Title: student.miscDoc1Title || "",
+    miscDoc2Title: student.miscDoc2Title || "",
+    miscDoc3Title: student.miscDoc3Title || "",
+    miscDoc4Title: student.miscDoc4Title || "",
   };
 
   if (directMap[key] !== undefined) return directMap[key];
@@ -98,10 +152,13 @@ function getExistingValue(student: EditRequest["student"], key: string): string 
     fatherOccupation: father?.occupation || "",
     fatherEducation: father?.educationQualification || "",
     fatherIncome: father?.annualIncome?.toString() || "",
+    fatherAadhar: father?.aadharNumber ? "••••-••••-••••" : "",
     motherName: mother ? `${mother.firstName} ${mother.lastName}`.trim() : "",
     motherPhone: mother?.phoneNumber || "",
     motherOccupation: mother?.occupation || "",
     motherEducation: mother?.educationQualification || "",
+    motherAadhar: mother?.aadharNumber ? "••••-••••-••••" : "",
+    parentPan: father?.panNumber || mother?.panNumber ? "XXXXX••••X" : "",
     address: father?.address || mother?.address || "",
   };
 
@@ -115,7 +172,12 @@ function getExistingValue(student: EditRequest["student"], key: string): string 
   return "";
 }
 
-export function ApprovalsClient({ requests }: ApprovalsClientProps) {
+export function ApprovalsClient({
+  requests,
+  pendingAdmissionsCount = 0,
+  approvedScholarsCount = 0,
+  tcArchiveCount = 0,
+}: ApprovalsClientProps) {
   const router = useRouter();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [processing, setProcessing] = useState<string | null>(null);
@@ -150,20 +212,64 @@ export function ApprovalsClient({ requests }: ApprovalsClientProps) {
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 font-sans p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto">
       {/* Header */}
-      <div className="flex items-center gap-3 mb-8">
+      <div className="flex flex-wrap items-center gap-3 mb-8">
         <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-400 flex items-center justify-center border border-amber-500/20">
           <ShieldCheck className="w-5 h-5" />
         </div>
         <div>
-          <h1 className="text-xl font-bold text-zinc-100">Scholar Edit Approval Desk</h1>
+          <h1 className="text-xl font-bold text-zinc-100">Scholar Edit &amp; TC Approval Desk</h1>
           <p className="text-xs text-zinc-400">
-            Review proposed changes from Staff Faculty. Approve to apply to live records, or reject to discard.
+            Review proposed edits, historical sessions, TC requests, and deletions from Staff Faculty.
           </p>
         </div>
-        <span className="ml-auto inline-flex items-center gap-1.5 text-xs font-mono font-bold px-3 py-1.5 rounded-xl bg-amber-950/60 text-amber-300 border border-amber-800/60">
-          <Clock className="w-3.5 h-3.5" />
-          {requests.length} Pending
-        </span>
+        <div className="ml-auto flex items-center gap-2.5 flex-wrap">
+          <Link
+            href="/director-dashboard"
+            className="inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-700 transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Director&apos;s Dashboard</span>
+            {pendingAdmissionsCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-black bg-amber-400 text-zinc-950 leading-none">
+                {pendingAdmissionsCount}
+              </span>
+            )}
+          </Link>
+          <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold px-3 py-1.5 rounded-xl bg-amber-950/60 text-amber-300 border border-amber-800/60">
+            <Clock className="w-3.5 h-3.5" />
+            {requests.length} Pending
+          </span>
+        </div>
+      </div>
+
+      {/* Aligned Executive KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6 text-xs">
+        <div className="bg-zinc-900/70 border border-zinc-800 rounded-xl px-4 py-2.5 flex items-center justify-between">
+          <span className="text-zinc-400 font-semibold">Pending Edit / TC</span>
+          <span className="font-mono font-black text-amber-400 text-base">{requests.length}</span>
+        </div>
+        <Link
+          href="/director-dashboard"
+          className="bg-zinc-900/70 border border-zinc-800 hover:border-amber-700/70 rounded-xl px-4 py-2.5 flex items-center justify-between transition-colors"
+        >
+          <span className="text-zinc-400 font-semibold">Pending Admissions</span>
+          <span className="font-mono font-black text-amber-300 text-base">
+            {pendingAdmissionsCount}
+          </span>
+        </Link>
+        <div className="bg-zinc-900/70 border border-zinc-800 rounded-xl px-4 py-2.5 flex items-center justify-between">
+          <span className="text-zinc-400 font-semibold">Active Approved</span>
+          <span className="font-mono font-black text-emerald-400 text-base">
+            {approvedScholarsCount}
+          </span>
+        </div>
+        <Link
+          href="/tc-register"
+          className="bg-zinc-900/70 border border-zinc-800 hover:border-rose-700/70 rounded-xl px-4 py-2.5 flex items-center justify-between transition-colors"
+        >
+          <span className="text-zinc-400 font-semibold">TC Archive</span>
+          <span className="font-mono font-black text-rose-400 text-base">{tcArchiveCount}</span>
+        </Link>
       </div>
 
       {requests.length === 0 ? (
@@ -175,23 +281,30 @@ export function ApprovalsClient({ requests }: ApprovalsClientProps) {
       ) : (
         <div className="space-y-4">
           {requests.map((req: EditRequest) => {
-            const proposed = JSON.parse(req.proposedData || "{}");
-            const attachedFiles: { fieldName: string; tempPath: string }[] = req.attachedFiles
-              ? JSON.parse(req.attachedFiles)
-              : [];
+            const proposed = safeJsonParse<Record<string, unknown>>(req.proposedData, {});
+            const attachedFiles = safeJsonParse<{ fieldName: string; tempPath: string }[]>(
+              req.attachedFiles,
+              []
+            );
             const isExpanded = expandedId === req.id;
             const isProcessing = processing === req.id;
             const hasStatus = statusMsg && statusMsg.id === req.id;
-            const studentName = `${req.student.firstName} ${req.student.lastName}`.trim();
+            const studentName = formatStudentFullName(
+              req.student.firstName,
+              req.student.middleName,
+              req.student.lastName
+            );
 
             const isHistoricalSession = proposed._editType === "ADD_HISTORICAL_SESSION";
             const isDeleteRequest = proposed._editType === "DELETE_STUDENT";
             const isTCRequest = req.changeType === "ISSUE_TC" || proposed._editType === "ISSUE_TC";
+            const isPromoteBatch = req.changeType === "PROMOTE_BATCH" || proposed._editType === "PROMOTE_BATCH";
 
             // Find fields that differ
             const changedFields = Object.keys(proposed).filter((key) => {
               if (isDeleteRequest && key === "reason") return true;
               if (isTCRequest) return key !== "_editType" && key !== "traceCode" && key !== "studentSrNumber";
+              if (isPromoteBatch) return key !== "_editType" && key !== "decisions";
               if (!FIELD_LABELS[key] && !isHistoricalSession) return false;
               if (isHistoricalSession) return true; // Show all included fields for historical session
               const existingVal = getExistingValue(req.student, key);
@@ -227,6 +340,10 @@ export function ApprovalsClient({ requests }: ApprovalsClientProps) {
                         <span className="text-amber-400 font-bold">New Historical Session</span>
                       ) : isTCRequest ? (
                         <span className="text-rose-400 font-bold">🎓 Issue Transfer Certificate &amp; Freeze Record</span>
+                      ) : isPromoteBatch ? (
+                        <span className="text-indigo-400 font-bold">
+                          📈 Year-End Promotion Batch ({String(proposed.sourceClass || "")} • {String(proposed.summary || "")})
+                        </span>
                       ) : (
                         <>{changedFields.length} field{changedFields.length !== 1 ? "s" : ""} modified</>
                       )}
@@ -283,6 +400,35 @@ export function ApprovalsClient({ requests }: ApprovalsClientProps) {
                       </div>
                     </div>
 
+                    {isPromoteBatch && Array.isArray(proposed.decisions) && (
+                      <div className="bg-indigo-950/20 rounded-xl border border-indigo-900/50 p-4 space-y-2 mt-3">
+                        <h4 className="text-[11px] font-mono uppercase text-indigo-300 font-bold">
+                          Scholar Decisions in Batch ({(proposed.decisions as any[]).length})
+                        </h4>
+                        <div className="max-h-48 overflow-y-auto divide-y divide-zinc-800/60 text-xs">
+                          {(proposed.decisions as Array<{ srNumber: string; studentName?: string; decision: string; targetClass?: string | null }>).map((d) => (
+                            <div key={d.srNumber} className="py-1.5 flex items-center justify-between gap-2">
+                              <span className="font-mono text-zinc-200">
+                                <strong>{d.srNumber}</strong> {d.studentName ? `— ${d.studentName}` : ""}
+                              </span>
+                              <span
+                                className={`font-mono font-bold text-[10.5px] px-2 py-0.5 rounded uppercase ${
+                                  d.decision === "PROMOTED"
+                                    ? "bg-emerald-950 text-emerald-300 border border-emerald-800"
+                                    : d.decision === "DETAINED"
+                                    ? "bg-rose-950 text-rose-300 border border-rose-800"
+                                    : "bg-purple-950 text-purple-300 border border-purple-800"
+                                }`}
+                              >
+                                {d.decision}
+                                {d.targetClass ? ` → ${d.targetClass}` : ""}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {isDeleteRequest && (
                       <div className="bg-red-950/20 rounded-xl border border-red-900/40 p-4 space-y-2 mt-4">
                         <h4 className="text-[11px] font-mono uppercase text-red-400 font-bold flex items-center gap-1.5">
@@ -295,21 +441,26 @@ export function ApprovalsClient({ requests }: ApprovalsClientProps) {
                       </div>
                     )}
 
-                    {/* Attached Files */}
+                    {/* Attached Files — Director-gated temp preview links */}
                     {attachedFiles.length > 0 && (
                       <div className="bg-zinc-950 rounded-xl border border-zinc-800 p-4 space-y-2">
                         <h4 className="text-[11px] font-mono uppercase text-zinc-500 flex items-center gap-1.5">
                           <FileText className="w-3.5 h-3.5" />
-                          Attached File Enclosures (Staged in /temp/)
+                          Attached File Enclosures (Staged in /temp/ — Director Preview)
                         </h4>
                         <div className="flex flex-wrap gap-2">
                           {attachedFiles.map((af: { fieldName: string; tempPath: string }, i: number) => (
-                            <span
+                            <a
                               key={i}
-                              className="text-[10px] font-mono px-2.5 py-1 rounded-lg bg-zinc-900 text-zinc-300 border border-zinc-700"
+                              href={getEnclosureUrl(af.tempPath, { scope: "temp" })}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1.5 text-[11px] font-mono px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-cyan-300 border border-zinc-700 hover:border-cyan-700/70 transition-colors"
                             >
-                              {af.fieldName}: {af.tempPath}
-                            </span>
+                              <span>{af.fieldName}</span>
+                              <span className="text-zinc-500">({af.tempPath})</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
                           ))}
                         </div>
                       </div>

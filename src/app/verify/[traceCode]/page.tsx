@@ -1,6 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import { getAuditLogByTraceCode } from "@/actions/audit";
+import { formatStudentFullName } from "@/lib/studentName";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -16,6 +17,8 @@ import {
   Printer,
   Sparkles,
 } from "lucide-react";
+
+export const dynamic = "force-dynamic";
 
 interface PageProps {
   params: Promise<{
@@ -113,6 +116,8 @@ export default async function DocumentVerificationPage({ params }: PageProps) {
   const father = student?.parents.find((p) => p.relationType?.toLowerCase() === "father");
   const mother = student?.parents.find((p) => p.relationType?.toLowerCase() === "mother");
   const latestSession = student?.academicSessions[0];
+  const tcStatus = auditLog.tcRecordStatus;
+  const isRevokedTC = tcStatus?.status === "CANCELLED";
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 font-sans pb-16 vector-grid-lines">
@@ -133,33 +138,67 @@ export default async function DocumentVerificationPage({ params }: PageProps) {
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-black text-emerald-300 bg-emerald-950/60 px-3 py-1 rounded-full border border-emerald-800/60 shadow-xs">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              OFFICIALLY AUTHENTICATED
-            </span>
+            {isRevokedTC ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-black text-red-300 bg-red-950/70 px-3 py-1 rounded-full border border-red-700/80 shadow-xs">
+                <ShieldAlert className="w-4 h-4 text-red-400" />
+                REVOKED / CANCELLED
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-xs font-black text-emerald-300 bg-emerald-950/60 px-3 py-1 rounded-full border border-emerald-800/60 shadow-xs">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                OFFICIALLY AUTHENTICATED
+              </span>
+            )}
           </div>
         </div>
       </div>
 
       {/* Main Container */}
       <main className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        
-        {/* Verification Success Hero Banner */}
-        <div className="bg-zinc-900/90 rounded-3xl border border-zinc-800 p-6 sm:p-8 shadow-xl relative overflow-hidden space-y-6">
+        {isRevokedTC && tcStatus && (
+          <div className="bg-red-950/50 border-2 border-red-700/80 rounded-3xl p-6 space-y-2 shadow-xl">
+            <div className="flex items-center gap-2 text-red-300 font-black uppercase text-sm">
+              <ShieldAlert className="w-5 h-5 text-red-400 shrink-0" />
+              <span>Transfer Certificate Revoked / Cancelled ({tcStatus.tcNumber})</span>
+            </div>
+            <p className="text-xs text-red-200/90 leading-relaxed">
+              This Transfer Certificate was officially <strong>cancelled and invalidated</strong> by the School Director
+              {tcStatus.cancelledAt ? ` on ${formatDate(tcStatus.cancelledAt)}` : ""}. Physical copies bearing this serial or trace code are no longer valid.
+            </p>
+            {tcStatus.cancelReason && (
+              <p className="text-xs text-red-100 bg-red-950/70 px-3 py-2 rounded-xl border border-red-800/60">
+                <strong>Cancellation Reason:</strong> {tcStatus.cancelReason}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Verification Hero Banner */}
+        <div
+          className={`bg-zinc-900/90 rounded-3xl border p-6 sm:p-8 shadow-xl relative overflow-hidden space-y-6 ${
+            isRevokedTC ? "border-red-900/70" : "border-zinc-800"
+          }`}
+        >
           <span className="absolute top-4 right-4 text-zinc-700 font-mono text-xs select-none">+</span>
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
             <div className="flex items-start sm:items-center gap-5">
-              <div className="w-16 h-16 bg-emerald-950/60 text-emerald-400 rounded-2xl flex items-center justify-center border border-emerald-800/60 shrink-0">
-                <ShieldCheck className="w-9 h-9" />
+              <div
+                className={`w-16 h-16 rounded-2xl flex items-center justify-center border shrink-0 ${
+                  isRevokedTC
+                    ? "bg-red-950/60 text-red-400 border-red-800/60"
+                    : "bg-emerald-950/60 text-emerald-400 border-emerald-800/60"
+                }`}
+              >
+                {isRevokedTC ? <ShieldAlert className="w-9 h-9" /> : <ShieldCheck className="w-9 h-9" />}
               </div>
               <div className="space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-zinc-950 text-zinc-300 border border-zinc-800">
                     {auditLog.actionType}
                   </span>
-                  <span className="text-xs font-bold text-emerald-400">
-                    Cryptographically Validated
+                  <span className={`text-xs font-bold ${isRevokedTC ? "text-red-400" : "text-emerald-400"}`}>
+                    {isRevokedTC ? "Revoked by Executive Authority" : "Cryptographically Validated"}
                   </span>
                 </div>
                 <h1 className="text-xl sm:text-2xl font-black text-zinc-100 font-serif">
@@ -194,7 +233,7 @@ export default async function DocumentVerificationPage({ params }: PageProps) {
               <div className="bg-zinc-950 p-3.5 rounded-2xl border border-zinc-800 space-y-1">
                 <span className="text-zinc-500 block">Scholar Name:</span>
                 <span className="font-bold text-zinc-100 text-sm uppercase block">
-                  {student.firstName} {student.lastName}
+                  {formatStudentFullName(student.firstName, student.middleName, student.lastName)}
                 </span>
               </div>
 

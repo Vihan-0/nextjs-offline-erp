@@ -2,6 +2,10 @@ import React from "react";
 import prisma from "@/lib/prisma";
 import { AccumulativeRegisterGrid, RawStudentData } from "@/components/registers/AccumulativeRegisterGrid";
 import { Metadata } from "next";
+import { getActiveSessionYear } from "@/lib/schoolSettings";
+import { formatStudentFullName } from "@/lib/studentName";
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Accumulative Marks Register | Town Hall Public High School",
@@ -9,27 +13,28 @@ export const metadata: Metadata = {
 };
 
 export default async function AccumulativeRegisterPage() {
-  // Fetch all enrolled active students with their academic sessions, marks, soft skills, and parents (excluding issued TCs)
-  const students = await prisma.student.findMany({
-    where: {
-      recordStatus: { not: "TC_ISSUED" },
-    },
-    include: {
-      parents: true,
-      academicSessions: {
-        orderBy: { createdAt: "desc" },
-        include: {
-          marks: true,
-          softSkills: true,
+  const [activeSessionYear, students] = await Promise.all([
+    getActiveSessionYear(),
+    prisma.student.findMany({
+      where: {
+        recordStatus: { notIn: ["TC_ISSUED", "REJECTED", "PASSED_OUT"] },
+      },
+      include: {
+        parents: true,
+        academicSessions: {
+          orderBy: { createdAt: "desc" },
+          include: {
+            marks: true,
+            softSkills: true,
+          },
         },
       },
-    },
-    orderBy: {
-      srNumber: "asc",
-    },
-  });
+      orderBy: {
+        srNumber: "asc",
+      },
+    }),
+  ]);
 
-  // Map to serializable format for client grid
   const initialStudents: RawStudentData[] = students.map((s) => {
     const father = s.parents.find((p) => p.relationType?.toLowerCase() === "father");
     const mother = s.parents.find((p) => p.relationType?.toLowerCase() === "mother");
@@ -38,7 +43,9 @@ export default async function AccumulativeRegisterPage() {
       id: s.id,
       srNumber: s.srNumber,
       firstName: s.firstName,
+      middleName: s.middleName || null,
       lastName: s.lastName,
+      fullName: formatStudentFullName(s.firstName, s.middleName, s.lastName),
       dateOfBirth: s.dateOfBirth.toISOString(),
       gender: s.gender,
       bloodGroup: s.bloodGroup,
@@ -54,6 +61,7 @@ export default async function AccumulativeRegisterPage() {
         className: sess.className,
         section: sess.section,
         rollNumber: sess.rollNumber,
+        rank: sess.rank,
         totalMeetingsPresent: sess.totalMeetingsPresent,
         totalMeetings: sess.totalMeetings,
         halfYearlyAttendance: sess.halfYearlyAttendance,
@@ -67,6 +75,7 @@ export default async function AccumulativeRegisterPage() {
           oralMarksObtained: m.oralMarksObtained,
           writtenMarksObtained: m.writtenMarksObtained,
           totalMarksObtained: m.totalMarksObtained,
+          totalMaxMarks: m.totalMaxMarks,
           grade: m.grade,
         })),
         softSkills: sess.softSkills.map((sk) => ({
@@ -82,7 +91,10 @@ export default async function AccumulativeRegisterPage() {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 vector-grid-lines pb-20">
-      <AccumulativeRegisterGrid initialStudents={initialStudents} />
+      <AccumulativeRegisterGrid
+        initialStudents={initialStudents}
+        defaultSessionYear={activeSessionYear}
+      />
     </div>
   );
 }

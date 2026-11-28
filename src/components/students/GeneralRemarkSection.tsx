@@ -1,15 +1,20 @@
 "use client";
 
 import React, { useState, useRef, useTransition } from "react";
-import { MessageSquare, Save, Loader2, CheckCircle2, AlertCircle, Pencil, X } from "lucide-react";
+import { MessageSquare, Save, Loader2, CheckCircle2, AlertCircle, Pencil, X, Lock } from "lucide-react";
 import { updateStudentGeneralRemark } from "@/actions/tcActions";
 
 interface GeneralRemarkProps {
   srNumber: string;
   initialRemark?: string | null;
+  isFrozen?: boolean;
 }
 
-export function GeneralRemarkSection({ srNumber, initialRemark }: GeneralRemarkProps) {
+export function GeneralRemarkSection({
+  srNumber,
+  initialRemark,
+  isFrozen = false,
+}: GeneralRemarkProps) {
   const [remark, setRemark] = useState(initialRemark || "");
   const [editing, setEditing] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -17,6 +22,7 @@ export function GeneralRemarkSection({ srNumber, initialRemark }: GeneralRemarkP
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const handleEdit = () => {
+    if (isFrozen) return;
     setEditing(true);
     setStatus(null);
     setTimeout(() => textareaRef.current?.focus(), 50);
@@ -55,10 +61,16 @@ export function GeneralRemarkSection({ srNumber, initialRemark }: GeneralRemarkP
           </div>
         </div>
 
-        {!editing ? (
+        {isFrozen ? (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold rounded-lg bg-red-950/60 text-red-300 border border-red-800/60">
+            <Lock className="w-3 h-3" />
+            Frozen (TC Issued)
+          </span>
+        ) : !editing ? (
           <button
+            type="button"
             onClick={handleEdit}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-zinc-100 border border-zinc-700 transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-zinc-100 border border-zinc-700 transition-colors cursor-pointer"
           >
             <Pencil className="w-3 h-3" />
             Edit
@@ -102,16 +114,16 @@ export function GeneralRemarkSection({ srNumber, initialRemark }: GeneralRemarkP
           />
         ) : (
           <div
-            className="min-h-[4rem] cursor-pointer group"
-            onClick={handleEdit}
-            title="Click to edit remark"
+            className={`min-h-[4rem] group ${isFrozen ? "cursor-default" : "cursor-pointer"}`}
+            onClick={isFrozen ? undefined : handleEdit}
+            title={isFrozen ? "Record frozen — TC issued" : "Click to edit remark"}
           >
             {remark ? (
               <p className="text-sm text-zinc-300 leading-relaxed whitespace-pre-wrap">{remark}</p>
             ) : (
               <p className="text-sm text-zinc-600 italic flex items-center gap-2">
                 <MessageSquare className="w-4 h-4" />
-                No remark added yet — click to add a note.
+                {isFrozen ? "No general remark recorded." : "No remark added yet — click to add a note."}
               </p>
             )}
           </div>

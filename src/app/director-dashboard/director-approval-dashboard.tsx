@@ -52,6 +52,7 @@ export interface PendingStudentItem {
   id: string;
   srNumber: string;
   firstName: string;
+  middleName?: string | null;
   lastName: string;
   fullName: string;
   dateOfBirth: string;
@@ -68,6 +69,7 @@ export interface PendingStudentItem {
   fatherPhotoPath?: string | null;
   motherPhotoPath?: string | null;
   parentPhotoPath?: string | null;
+  miscDocs?: Array<{ slot: number; title: string; path: string }>;
   medicalConditions: string | null;
   allergies: string | null;
   createdAt: string;
@@ -104,8 +106,10 @@ interface DirectorApprovalDashboardProps {
   stats: {
     pendingAdmissionsCount: number;
     pendingDeletionsCount: number;
+    pendingEditRequestsCount?: number;
     approvedCount: number;
     rejectedCount: number;
+    tcIssuedCount?: number;
   };
   recentAuditLogs?: AuditLedgerItem[];
 }
@@ -493,6 +497,19 @@ export function DirectorApprovalDashboard({
               <span className="hidden sm:inline">Sync</span>
             </button>
             <Link
+              href="/approvals"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 rounded-lg border border-amber-300 shadow-xs transition-colors"
+              title="Review Staff Edits, Historical Sessions, TC Requests & Deletions"
+            >
+              <FileText className="w-3.5 h-3.5 text-amber-700" />
+              <span>Edit &amp; TC Approvals</span>
+              {(stats.pendingEditRequestsCount ?? 0) > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-black bg-amber-600 text-white leading-none">
+                  {stats.pendingEditRequestsCount}
+                </span>
+              )}
+            </Link>
+            <Link
               href="/directory"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-stone-700 bg-white hover:bg-stone-50 rounded-lg border border-stone-300 shadow-xs transition-colors"
             >
@@ -514,7 +531,62 @@ export function DirectorApprovalDashboard({
 
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
-        
+        {/* Aligned Institutional KPI Summary Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div className="bg-white border border-stone-200 rounded-xl px-4 py-2.5 flex items-center justify-between">
+            <span className="font-semibold text-stone-500">Active Approved Scholars</span>
+            <span className="font-mono font-black text-emerald-700 text-base">{stats.approvedCount}</span>
+          </div>
+          <Link
+            href="/approvals"
+            className="bg-white border border-stone-200 hover:border-amber-400 rounded-xl px-4 py-2.5 flex items-center justify-between transition-colors"
+          >
+            <span className="font-semibold text-stone-500">Pending Edit / TC Requests</span>
+            <span className="font-mono font-black text-amber-700 text-base">
+              {stats.pendingEditRequestsCount ?? 0}
+            </span>
+          </Link>
+          <Link
+            href="/tc-register"
+            className="bg-white border border-stone-200 hover:border-rose-300 rounded-xl px-4 py-2.5 flex items-center justify-between transition-colors"
+          >
+            <span className="font-semibold text-stone-500">TC Archive (Frozen)</span>
+            <span className="font-mono font-black text-rose-700 text-base">
+              {stats.tcIssuedCount ?? 0}
+            </span>
+          </Link>
+          <div className="bg-white border border-stone-200 rounded-xl px-4 py-2.5 flex items-center justify-between">
+            <span className="font-semibold text-stone-500">Rejected Admissions</span>
+            <span className="font-mono font-black text-stone-600 text-base">{stats.rejectedCount}</span>
+          </div>
+        </div>
+
+        {(stats.pendingEditRequestsCount ?? 0) > 0 && (
+          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 border border-amber-200">
+                <Clock className="w-4.5 h-4.5" />
+              </div>
+              <div>
+                <p className="text-sm font-bold text-amber-950">
+                  {stats.pendingEditRequestsCount} Staff Change Request
+                  {stats.pendingEditRequestsCount === 1 ? "" : "s"} Awaiting Executive Review
+                </p>
+                <p className="text-xs text-amber-800/80">
+                  Includes profile edits, staged document uploads, historical sessions, TC issuance requests, and deletion requests.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/approvals"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-xl transition-colors shrink-0"
+            >
+              <span>Open Edit &amp; TC Approvals</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        )}
+
         {/* Executive Stats Bar */}
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
           
@@ -988,6 +1060,29 @@ export function DirectorApprovalDashboard({
                                       ) : (
                                         <span className="text-[11px] text-stone-400 py-1">No Birth Cert</span>
                                       )}
+
+                                      {/* Miscellaneous Documents (1-4) */}
+                                      {student.miscDocs &&
+                                        student.miscDocs.map((m) => {
+                                          const isPdf = m.path.toLowerCase().endsWith(".pdf");
+                                          return (
+                                            <button
+                                              key={m.slot}
+                                              type="button"
+                                              onClick={() =>
+                                                setPreviewDoc({
+                                                  title: `${m.title} — ${student.fullName}`,
+                                                  url: getEnclosureUrl(m.path),
+                                                  isImage: !isPdf,
+                                                })
+                                              }
+                                              className="inline-flex items-center gap-1.5 px-2 py-1.5 text-[11px] font-bold text-purple-900 bg-purple-50 border border-purple-200 rounded-xl hover:bg-purple-100 transition-colors cursor-pointer text-left truncate"
+                                            >
+                                              <FileText className="w-3.5 h-3.5 text-purple-700 shrink-0" />
+                                              <span className="truncate">{m.title}</span>
+                                            </button>
+                                          );
+                                        })}
 
                                       {/* 7. Transfer Certificate */}
                                       {student.transferCertificatePath && (

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import path from "path";
 import fs from "fs/promises";
+import { verifyDirectorSession } from "@/actions/auth";
 
 const MIME_TYPES: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -31,27 +32,51 @@ export async function GET(
       return NextResponse.json({ error: "Invalid filename path." }, { status: 400 });
     }
 
-    // 2. Check in private storage/enclosures directory first
-    const primaryStorageDir = path.join(process.cwd(), "storage", "enclosures");
-    const primaryFilePath = path.join(primaryStorageDir, cleanFilename);
+    const scope = request.nextUrl.searchParams.get("scope");
+    const forceDownload = request.nextUrl.searchParams.get("download") === "1";
 
-    let finalFilePath = primaryFilePath;
+    let finalFilePath = "";
     let fileFound = false;
 
-    try {
-      await fs.access(primaryFilePath);
-      fileFound = true;
-    } catch {
-      // Fallback check in legacy public/uploads directory
-      const legacyStorageDir = path.join(process.cwd(), "public", "uploads");
-      const legacyFilePath = path.join(legacyStorageDir, cleanFilename);
+    if (scope === "temp") {
+      // Staged Maker-Checker temp files are strictly Director-only
+      const isDirector = await verifyDirectorSession();
+      if (!isDirector) {
+        return NextResponse.json(
+          { error: "Unauthorized. Director session required to preview staged enclosures." },
+          { status: 401 }
+        );
+      }
 
+      const tempFilePath = path.join(process.cwd(), "storage", "enclosures", "temp", cleanFilename);
       try {
-        await fs.access(legacyFilePath);
-        finalFilePath = legacyFilePath;
+        await fs.access(tempFilePath);
+        finalFilePath = tempFilePath;
         fileFound = true;
       } catch {
         fileFound = false;
+      }
+    } else {
+      // Standard localhost production enclosures (accessible to offline school staff without login)
+      const primaryStorageDir = path.join(process.cwd(), "storage", "enclosures");
+      const primaryFilePath = path.join(primaryStorageDir, cleanFilename);
+      finalFilePath = primaryFilePath;
+
+      try {
+        await fs.access(primaryFilePath);
+        fileFound = true;
+      } catch {
+        // Fallback check in legacy public/uploads directory
+        const legacyStorageDir = path.join(process.cwd(), "public", "uploads");
+        const legacyFilePath = path.join(legacyStorageDir, cleanFilename);
+
+        try {
+          await fs.access(legacyFilePath);
+          finalFilePath = legacyFilePath;
+          fileFound = true;
+        } catch {
+          fileFound = false;
+        }
       }
     }
 
@@ -67,15 +92,22 @@ export async function GET(
     const contentType = MIME_TYPES[ext] || "application/octet-stream";
 
     const fileBuffer = await fs.readFile(finalFilePath);
+    const safeDownloadName = cleanFilename.replace(/["\r\n]/g, "_");
+
+    const headers: Record<string, string> = {
+      "Content-Type": contentType,
+      "Content-Length": fileBuffer.length.toString(),
+      "Cache-Control": scope === "temp" ? "no-store" : "private, max-age=3600",
+      "X-Content-Type-Options": "nosniff",
+    };
+
+    if (forceDownload) {
+      headers["Content-Disposition"] = `attachment; filename="${safeDownloadName}"`;
+    }
 
     return new NextResponse(fileBuffer, {
       status: 200,
-      headers: {
-        "Content-Type": contentType,
-        "Content-Length": fileBuffer.length.toString(),
-        "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
-        "X-Content-Type-Options": "nosniff",
-      },
+      headers,
     });
   } catch (error: unknown) {
     console.error("Error streaming enclosure:", error);

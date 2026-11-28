@@ -44,6 +44,9 @@ import {
   type ReportCardRouteInfo,
   parseSessionStartYear,
 } from "@/lib/classHierarchy";
+import { formatStudentFullName } from "@/lib/studentName";
+
+export const dynamic = "force-dynamic";
 
 interface PageProps {
   params: Promise<{
@@ -128,7 +131,7 @@ export default async function StudentProfilePage({ params }: PageProps) {
   const latestSession = sortedSessions[0];
   const className = student.currentClass || latestSession?.className || student.admissionClass || "Nursery - PP3";
   const sessionYear = latestSession?.sessionYear || student.admissionSession || "2026-2027";
-  const fullName = `${student.firstName} ${student.lastName}`.trim();
+  const fullName = formatStudentFullName(student.firstName, student.middleName, student.lastName);
 
   const activeCardInfo = getReportCardRouteForClass(className);
 
@@ -142,6 +145,7 @@ export default async function StudentProfilePage({ params }: PageProps) {
 
   // Decrypt sensitive credentials
   const decryptedStudentAadhar = student.aadharNumber ? decryptData(student.aadharNumber) : null;
+  const decryptedApaarId = student.apaarId ? decryptData(student.apaarId) : null;
   const decryptedFatherAadhar = father?.aadharNumber ? decryptData(father.aadharNumber) : null;
   const decryptedMotherAadhar = mother?.aadharNumber ? decryptData(mother.aadharNumber) : null;
   const decryptedParentPan = (father?.panNumber || mother?.panNumber)
@@ -152,6 +156,7 @@ export default async function StudentProfilePage({ params }: PageProps) {
   const studentEditData: StudentEditData = {
     srNumber: student.srNumber,
     firstName: student.firstName,
+    middleName: student.middleName,
     lastName: student.lastName,
     dateOfBirth: student.dateOfBirth,
     gender: student.gender,
@@ -169,7 +174,7 @@ export default async function StudentProfilePage({ params }: PageProps) {
     admissionSession: student.admissionSession,
     aadharNumber: decryptedStudentAadhar || student.aadharNumber,
     penNumber: student.penNumber,
-    apaarId: student.apaarId,
+    apaarId: decryptedApaarId,
     motherIncome: student.motherIncome,
     currentAddress: student.currentAddress,
     permanentAddress: student.permanentAddress,
@@ -187,6 +192,15 @@ export default async function StudentProfilePage({ params }: PageProps) {
     parentPan: decryptedParentPan || father?.panNumber || mother?.panNumber,
     address: student.currentAddress || student.permanentAddress || father?.address || mother?.address || primaryParent?.address,
     photoPath: student.photoPath,
+    transferCertificatePath: student.transferCertificatePath,
+    miscDoc1Title: student.miscDoc1Title,
+    miscDoc1Path: student.miscDoc1Path,
+    miscDoc2Title: student.miscDoc2Title,
+    miscDoc2Path: student.miscDoc2Path,
+    miscDoc3Title: student.miscDoc3Title,
+    miscDoc3Path: student.miscDoc3Path,
+    miscDoc4Title: student.miscDoc4Title,
+    miscDoc4Path: student.miscDoc4Path,
   };
 
   const isTcIssued = student.recordStatus === "TC_ISSUED";
@@ -637,19 +651,19 @@ export default async function StudentProfilePage({ params }: PageProps) {
                 href={`/students/${encodeURIComponent(student.srNumber)}/report-cards/lower-primary`}
                 className="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 text-[11px] transition-colors"
               >
-                Lower Primary (I–V)
+                Lower Primary (I–II)
               </Link>
               <Link
                 href={`/students/${encodeURIComponent(student.srNumber)}/report-cards/mid-levels`}
                 className="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 text-[11px] transition-colors"
               >
-                Junior Wing (VI–VIII)
+                Mid-Levels (III–VIII)
               </Link>
               <Link
                 href={`/students/${encodeURIComponent(student.srNumber)}/report-cards/class-ix`}
                 className="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 text-[11px] transition-colors"
               >
-                Class IX–X
+                Senior Wing (IX–XII)
               </Link>
               {!isTcIssued && (
                 <>
@@ -706,7 +720,7 @@ export default async function StudentProfilePage({ params }: PageProps) {
               <div className="flex justify-between py-1 border-b border-zinc-800/60">
                 <span className="text-zinc-400">UDISE+ PEN / APAAR ID</span>
                 <span className="font-bold text-zinc-100 font-mono">
-                  {student.penNumber || "—"} / {student.apaarId || "—"}
+                  {student.penNumber || "—"} / {decryptedApaarId || "—"}
                 </span>
               </div>
               <div className="flex justify-between py-1 border-b border-zinc-800/60">
@@ -787,6 +801,7 @@ export default async function StudentProfilePage({ params }: PageProps) {
         <GeneralRemarkSection
           srNumber={student.srNumber}
           initialRemark={student.generalRemark}
+          isFrozen={isTcIssued}
         />
 
         {/* Verified Documents & Enclosures Dossier */}
@@ -838,8 +853,24 @@ export default async function StudentProfilePage({ params }: PageProps) {
                 type: "Tax Identification",
                 desc: "Parent or guardian certified PAN card copy",
               },
+              ...(
+                [
+                  { slot: 1, title: student.miscDoc1Title, path: student.miscDoc1Path },
+                  { slot: 2, title: student.miscDoc2Title, path: student.miscDoc2Path },
+                  { slot: 3, title: student.miscDoc3Title, path: student.miscDoc3Path },
+                  { slot: 4, title: student.miscDoc4Title, path: student.miscDoc4Path },
+                ]
+                  .filter((m) => Boolean(m.path))
+                  .map((m) => ({
+                    title: m.title?.trim() || `Miscellaneous Document ${m.slot}`,
+                    path: m.path,
+                    type: "Miscellaneous Enclosure",
+                    desc: `Uploaded supplementary dossier enclosure (Slot ${m.slot})`,
+                  }))
+              ),
             ].map((doc, idx) => {
               const fileUrl = doc.path ? getEnclosureUrl(doc.path) : "";
+              const downloadUrl = doc.path ? getEnclosureUrl(doc.path, { download: true }) : "";
               const hasFile = Boolean(fileUrl);
 
               return (
@@ -884,7 +915,7 @@ export default async function StudentProfilePage({ params }: PageProps) {
                           <span>View Document</span>
                         </a>
                         <a
-                          href={fileUrl}
+                          href={downloadUrl}
                           download
                           className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-200 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 transition-colors"
                           title="Download File"

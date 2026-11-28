@@ -3,48 +3,24 @@
 import { z } from "zod";
 import prisma from "@/lib/prisma";
 import { admissionSchema } from "@/lib/validations/student";
-import { encryptData } from "@/lib/encryption";
-import fs from "fs/promises";
-import path from "path";
+import { encryptData, decryptData } from "@/lib/encryption";
+import { saveEnclosureFile } from "@/lib/fileUpload";
 import { revalidatePath } from "next/cache";
 import { verifyDirectorSession } from "./auth";
-import { recordAuditLogAction } from "./audit";
+import { recordAuditLogAction, recordDeletedStudentAuditEntry } from "./audit";
 import { calculateCurrentClass, CURRENT_SESSION, resolveCanonicalClassName, generateIntermediateSessions, parseSessionStartYear } from "@/lib/classHierarchy";
 import { normalizeSrNumber } from "@/lib/srNumber";
+import { formatStudentFullName } from "@/lib/studentName";
+import { getActiveSessionYear } from "@/lib/schoolSettings";
+import type { StudentEditData } from "@/components/students/EditStudentModal";
 
-// Helper to save sensitive file enclosures to private offline storage
-async function saveFile(file: unknown): Promise<string | null> {
-  if (!file || typeof file === "string" || !(file instanceof Blob) || file.size === 0) {
-    return null;
-  }
-
-  try {
-    const arrayBuffer = await file.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-
-    // Private storage directory outside public web root
-    const enclosuresDir = path.join(process.cwd(), "storage", "enclosures");
-
-    // Ensure directory exists
-    try {
-      await fs.access(enclosuresDir);
-    } catch {
-      await fs.mkdir(enclosuresDir, { recursive: true });
-    }
-
-    const rawName = (file as { name?: string }).name || "enclosure";
-    const cleanName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const filename = `${Date.now()}-${cleanName}`;
-    const filePath = path.join(enclosuresDir, filename);
-
-    await fs.writeFile(filePath, buffer);
-
-    // Return the clean filename for secure authenticated streaming
-    return filename;
-  } catch (err) {
-    console.error("Error saving secure file enclosure:", err);
-    return null;
-  }
+// Helper to save sensitive file enclosures to private offline storage (validated, UUID-named)
+async function saveFile(
+  file: unknown,
+  allowPdf: boolean = true,
+  fieldLabel: string = "Enclosure"
+): Promise<string | null> {
+  return saveEnclosureFile(file, { scope: "production", allowPdf, fieldLabel });
 }
 
 export async function createStudentAction(formData: FormData) {
@@ -53,6 +29,7 @@ export async function createStudentAction(formData: FormData) {
     const rawData = {
       srNumber: formData.get("srNumber"),
       firstName: formData.get("firstName"),
+      middleName: formData.get("middleName")?.toString() || undefined,
       lastName: formData.get("lastName"),
       dateOfBirth: formData.get("dateOfBirth"),
       gender: formData.get("gender"),
@@ -105,6 +82,7 @@ export async function createStudentAction(formData: FormData) {
       select: {
         srNumber: true,
         firstName: true,
+        middleName: true,
         lastName: true,
         admissionSession: true,
         currentClass: true,
@@ -114,13 +92,18 @@ export async function createStudentAction(formData: FormData) {
     if (existingStudent) {
       const admSession = existingStudent.admissionSession || "N/A";
       const currClass = existingStudent.currentClass || "N/A";
+      const existingFullName = formatStudentFullName(
+        existingStudent.firstName,
+        existingStudent.middleName,
+        existingStudent.lastName
+      );
       return {
         success: false,
-        error: `SR Number ${normalizedSr} is already permanently assigned to ${existingStudent.firstName} ${existingStudent.lastName} (Admitted in ${admSession}, Class ${currClass}). SR Numbers are globally unique and cannot be reused in any session.`,
+        error: `SR Number ${normalizedSr} is already permanently assigned to ${existingFullName} (Admitted in ${admSession}, Class ${currClass}). SR Numbers are globally unique and cannot be reused in any session.`,
       };
     }
 
-    // 2. Handle files asynchronously in parallel (including separate father/mother/pancard photos)
+    // 2. Handle files asynchronously in parallel (including separate father/mother/pancard photos + 4 misc docs)
     const [
       photoPath,
       birthCertificatePath,
@@ -130,25 +113,53 @@ export async function createStudentAction(formData: FormData) {
       motherPhotoPath,
       parentPanCardPath,
       parentPhotoPath,
+      miscDoc1Path,
+      miscDoc2Path,
+      miscDoc3Path,
+      miscDoc4Path,
     ] = await Promise.all([
-      saveFile(formData.get("photo")),
-      saveFile(formData.get("birthCertificate")),
-      saveFile(formData.get("aadharCard")),
-      saveFile(formData.get("transferCertificate")),
-      saveFile(formData.get("fatherPhoto")),
-      saveFile(formData.get("motherPhoto")),
-      saveFile(formData.get("parentPanCard")),
-      saveFile(formData.get("parentPhoto")),
+      saveFile(formData.get("photo"), false, "Student Photo"),
+      saveFile(formData.get("birthCertificate"), true, "Birth Certificate"),
+      saveFile(formData.get("aadharCard"), true, "Aadhaar Card"),
+      saveFile(formData.get("transferCertificate"), true, "Transfer Certificate"),
+      saveFile(formData.get("fatherPhoto"), false, "Father's Photo"),
+      saveFile(formData.get("motherPhoto"), false, "Mother's Photo"),
+      saveFile(formData.get("parentPanCard"), true, "Parent PAN Card"),
+      saveFile(formData.get("parentPhoto"), false, "Parent Photo"),
+      saveFile(formData.get("miscDoc1"), true, "Miscellaneous Document 1"),
+      saveFile(formData.get("miscDoc2"), true, "Miscellaneous Document 2"),
+      saveFile(formData.get("miscDoc3"), true, "Miscellaneous Document 3"),
+      saveFile(formData.get("miscDoc4"), true, "Miscellaneous Document 4"),
     ]);
+
+    const resolveMiscTitle = (rawTitle: FormDataEntryValue | null, filePath: string | null, index: number): string | null => {
+      const trimmed = typeof rawTitle === "string" ? rawTitle.trim() : "";
+      if (trimmed) return trimmed;
+      return filePath ? `Miscellaneous Document ${index}` : null;
+    };
+
+    const miscDoc1Title = resolveMiscTitle(formData.get("miscDoc1Title"), miscDoc1Path, 1);
+    const miscDoc2Title = resolveMiscTitle(formData.get("miscDoc2Title"), miscDoc2Path, 2);
+    const miscDoc3Title = resolveMiscTitle(formData.get("miscDoc3Title"), miscDoc3Path, 3);
+    const miscDoc4Title = resolveMiscTitle(formData.get("miscDoc4Title"), miscDoc4Path, 4);
+
+    const normalizedMiddleName =
+      validatedData.middleName && validatedData.middleName.trim()
+        ? validatedData.middleName.trim().toUpperCase()
+        : null;
 
     // Encrypt sensitive parent PAN number before storage
     const encryptedPan = validatedData.parentPan && validatedData.parentPan.trim()
       ? encryptData(validatedData.parentPan.trim().toUpperCase())
       : null;
 
-    // Encrypt Aadhaar numbers if provided
+    // Encrypt Aadhaar & APAAR numbers consistently at rest
     const encryptedAadhar = validatedData.aadharNumber && validatedData.aadharNumber.trim()
       ? encryptData(validatedData.aadharNumber.replace(/\s/g, ""))
+      : null;
+
+    const encryptedApaar = validatedData.apaarId && validatedData.apaarId.trim()
+      ? encryptData(validatedData.apaarId.replace(/\s/g, ""))
       : null;
 
     const encryptedFatherAadhar = validatedData.fatherAadhar && validatedData.fatherAadhar.trim()
@@ -159,27 +170,27 @@ export async function createStudentAction(formData: FormData) {
       ? encryptData(validatedData.motherAadhar.replace(/\s/g, ""))
       : null;
 
-    const CURRENT_SESSION = "2026-2027";
+    const activeSessionYear = await getActiveSessionYear();
     // Calculate admission and current class
     const admissionClassName = validatedData.admissionClass || validatedData.className || "Nursery - PP3";
-    const admissionSession = validatedData.admissionSession || validatedData.sessionYear || CURRENT_SESSION;
+    const admissionSession = validatedData.admissionSession || validatedData.sessionYear || activeSessionYear;
     const computedCurrentClass = calculateCurrentClass(
       admissionClassName,
       admissionSession,
-      CURRENT_SESSION
+      activeSessionYear
     );
     const canonicalAdmissionClass = resolveCanonicalClassName(admissionClassName);
 
     const generatedSessions = generateIntermediateSessions(
       canonicalAdmissionClass,
       admissionSession,
-      CURRENT_SESSION
+      activeSessionYear
     );
 
     const sessionsToCreate = generatedSessions.map((s) => ({
       sessionYear: s.sessionYear,
       className: s.className,
-      resultStatus: s.sessionYear === CURRENT_SESSION ? "Enrolled" : "Promoted",
+      resultStatus: s.sessionYear === activeSessionYear ? "Enrolled" : "Promoted",
     }));
 
     const cleanPermanentAddress = validatedData.permanentAddress || validatedData.address;
@@ -191,6 +202,7 @@ export async function createStudentAction(formData: FormData) {
         data: {
           srNumber: normalizedSr,
           firstName: validatedData.firstName.toUpperCase().trim(),
+          middleName: normalizedMiddleName,
           lastName: validatedData.lastName.toUpperCase().trim(),
           dateOfBirth: new Date(validatedData.dateOfBirth),
           gender: validatedData.gender,
@@ -202,7 +214,7 @@ export async function createStudentAction(formData: FormData) {
           category: validatedData.category || null,
           nationality: validatedData.nationality || "Indian",
           penNumber: validatedData.penNumber?.trim() || null,
-          apaarId: validatedData.apaarId?.trim() || null,
+          apaarId: encryptedApaar,
           aadharNumber: encryptedAadhar,
           motherIncome: validatedData.motherIncome || null,
           currentAddress: cleanCurrentAddress || null,
@@ -216,6 +228,14 @@ export async function createStudentAction(formData: FormData) {
           aadharCardPath,
           transferCertificatePath,
           parentPanCardPath: parentPanCardPath || null,
+          miscDoc1Title,
+          miscDoc1Path,
+          miscDoc2Title,
+          miscDoc2Path,
+          miscDoc3Title,
+          miscDoc3Path,
+          miscDoc4Title,
+          miscDoc4Path,
           medicalConditions: validatedData.medicalConditions || null,
           allergies: validatedData.allergies || null,
           recordStatus: "PENDING", // Maker-Checker clearance queue
@@ -288,14 +308,20 @@ export async function createStudentAction(formData: FormData) {
     revalidatePath("/registers/data-entry");
     revalidatePath("/director-dashboard");
 
+    const createdFullName = formatStudentFullName(
+      student.firstName,
+      student.middleName,
+      student.lastName
+    );
+
     return {
       success: true,
-      message: `Student ${student.firstName} ${student.lastName} (S.R. No: ${student.srNumber}) registered! Awaiting Director clearance in Maker-Checker queue.`,
+      message: `Student ${createdFullName} (S.R. No: ${student.srNumber}) registered! Awaiting Director clearance in Maker-Checker queue.`,
       data: {
         srNumber: student.srNumber,
-        fullName: `${student.firstName} ${student.lastName}`.trim(),
-        className: validatedData.className || "NURSERY",
-        sessionYear: validatedData.sessionYear || "2026-2027",
+        fullName: createdFullName,
+        className: validatedData.className || canonicalAdmissionClass,
+        sessionYear: validatedData.sessionYear || activeSessionYear,
         id: student.id,
       },
     };
@@ -342,6 +368,12 @@ export async function deleteStudentAction(srNumber: string, reason?: string) {
       return { success: false, error: `Student with S.R. Number "${cleanSr}" not found in database.` };
     }
 
+    const existingFullName = formatStudentFullName(
+      existing.firstName,
+      existing.middleName,
+      existing.lastName
+    );
+
     const isDirector = await verifyDirectorSession();
 
     if (isDirector) {
@@ -350,25 +382,23 @@ export async function deleteStudentAction(srNumber: string, reason?: string) {
         where: { id: existing.id },
       });
 
-      await recordAuditLogAction({
-        actionType: "STUDENT_DELETED",
+      // Persist permanent deletion audit entry to offline JSONL ledger (Student FK target no longer exists)
+      await recordDeletedStudentAuditEntry({
         studentSrNumber: cleanSr,
-        prefix: "DEL",
-        details: {
-          deletedBy: "Director (Executive Key)",
-          reason: reason || "Permanent record removal",
-          timestamp: new Date().toISOString(),
-        },
+        studentName: existingFullName,
+        deletedBy: "Director (Executive Key)",
+        reason: reason || "Permanent record removal",
       });
 
       revalidatePath("/directory");
       revalidatePath("/");
       revalidatePath("/registers/data-entry");
       revalidatePath("/director-dashboard");
+      revalidatePath("/approvals");
 
       return {
         success: true,
-        message: `Director authorization granted: Scholar "${cleanSr}" (${existing.firstName} ${existing.lastName}) has been permanently deleted from the database.`,
+        message: `Director authorization granted: Scholar "${cleanSr}" (${existingFullName}) has been permanently deleted from the database.`,
       };
     } else {
       // Maker-Checker: Create an Edit Request for Director Approval
@@ -377,10 +407,11 @@ export async function deleteStudentAction(srNumber: string, reason?: string) {
         reason: reason || "Staff requested permanent record removal",
       });
 
-      await prisma.$transaction(async (tx) => {
+      const stagedRequest = await prisma.$transaction(async (tx) => {
         const request = await tx.studentEditRequest.create({
           data: {
-            studentSrNumber: cleanSr,
+            studentSrNumber: existing.srNumber,
+            changeType: "DELETE_STUDENT",
             proposedData,
             status: "PENDING",
             submittedBy: "Staff Member",
@@ -392,18 +423,21 @@ export async function deleteStudentAction(srNumber: string, reason?: string) {
           data: { recordStatus: "PENDING_DELETION" },
         });
 
-        await recordAuditLogAction({
-          actionType: "EDIT_REQUEST_SUBMITTED",
-          studentSrNumber: cleanSr,
-          prefix: "ESTG",
-          details: {
-            requestId: request.id,
-            editType: "DELETE_STUDENT",
-            status: "PENDING_DIRECTOR_APPROVAL",
-            reason: reason || "Staff requested permanent record removal",
-            studentName: `${existing.firstName} ${existing.lastName}`.trim(),
-          },
-        });
+        return request;
+      });
+
+      // Record audit log outside transaction to avoid SQLite write-lock deadlocks
+      await recordAuditLogAction({
+        actionType: "EDIT_REQUEST_SUBMITTED",
+        studentSrNumber: existing.srNumber,
+        prefix: "ESTG",
+        details: {
+          requestId: stagedRequest.id,
+          editType: "DELETE_STUDENT",
+          status: "PENDING_DIRECTOR_APPROVAL",
+          reason: reason || "Staff requested permanent record removal",
+          studentName: existingFullName,
+        },
       });
 
       revalidatePath("/directory");
@@ -470,7 +504,27 @@ export async function updateStudentAction(formData: FormData) {
 
     // Extract updated fields
     const firstName = formData.get("firstName")?.toString().trim().toUpperCase() || existingStudent.firstName;
+    const middleNameRaw = formData.get("middleName");
+    const middleName =
+      middleNameRaw !== null
+        ? middleNameRaw.toString().trim().toUpperCase() || null
+        : existingStudent.middleName;
     const lastName = formData.get("lastName")?.toString().trim().toUpperCase() || existingStudent.lastName;
+    const updatedFullName = formatStudentFullName(firstName, middleName, lastName);
+
+    const resolveUpdatedMiscTitle = (
+      rawVal: FormDataEntryValue | null,
+      existingTitle: string | null,
+      hasNewFile: boolean,
+      index: number
+    ): string | null => {
+      if (rawVal !== null) {
+        const trimmed = rawVal.toString().trim();
+        if (trimmed) return trimmed;
+        return hasNewFile ? `Miscellaneous Document ${index}` : null;
+      }
+      return existingTitle || (hasNewFile ? `Miscellaneous Document ${index}` : null);
+    };
     const dobRaw = formData.get("dateOfBirth")?.toString();
     const dateOfBirth = dobRaw ? new Date(dobRaw) : existingStudent.dateOfBirth;
     const gender = formData.get("gender")?.toString() || existingStudent.gender;
@@ -530,15 +584,25 @@ export async function updateStudentAction(formData: FormData) {
       const [
         newPhoto, newBirthCert, newAadhar, newTC,
         newFatherPhoto, newMotherPhoto, newPanCard,
+        newMiscDoc1, newMiscDoc2, newMiscDoc3, newMiscDoc4,
       ] = await Promise.all([
-        saveFile(formData.get("photo")),
-        saveFile(formData.get("birthCertificate")),
-        saveFile(formData.get("aadharCard")),
-        saveFile(formData.get("transferCertificate")),
-        saveFile(formData.get("fatherPhoto")),
-        saveFile(formData.get("motherPhoto")),
-        saveFile(formData.get("parentPanCard")),
+        saveFile(formData.get("photo"), false, "Student Photo"),
+        saveFile(formData.get("birthCertificate"), true, "Birth Certificate"),
+        saveFile(formData.get("aadharCard"), true, "Aadhaar Card"),
+        saveFile(formData.get("transferCertificate"), true, "Transfer Certificate"),
+        saveFile(formData.get("fatherPhoto"), false, "Father's Photo"),
+        saveFile(formData.get("motherPhoto"), false, "Mother's Photo"),
+        saveFile(formData.get("parentPanCard"), true, "Parent PAN Card"),
+        saveFile(formData.get("miscDoc1"), true, "Miscellaneous Document 1"),
+        saveFile(formData.get("miscDoc2"), true, "Miscellaneous Document 2"),
+        saveFile(formData.get("miscDoc3"), true, "Miscellaneous Document 3"),
+        saveFile(formData.get("miscDoc4"), true, "Miscellaneous Document 4"),
       ]);
+
+      const miscDoc1Title = resolveUpdatedMiscTitle(formData.get("miscDoc1Title"), existingStudent.miscDoc1Title, Boolean(newMiscDoc1), 1);
+      const miscDoc2Title = resolveUpdatedMiscTitle(formData.get("miscDoc2Title"), existingStudent.miscDoc2Title, Boolean(newMiscDoc2), 2);
+      const miscDoc3Title = resolveUpdatedMiscTitle(formData.get("miscDoc3Title"), existingStudent.miscDoc3Title, Boolean(newMiscDoc3), 3);
+      const miscDoc4Title = resolveUpdatedMiscTitle(formData.get("miscDoc4Title"), existingStudent.miscDoc4Title, Boolean(newMiscDoc4), 4);
 
       // Encrypt sensitive identifiers
       const encryptedAadhar = aadharNumberRaw
@@ -565,7 +629,7 @@ export async function updateStudentAction(formData: FormData) {
         await tx.student.update({
           where: { srNumber: existingStudent.srNumber },
           data: {
-            firstName, lastName, dateOfBirth, gender, bloodGroup,
+            firstName, middleName, lastName, dateOfBirth, gender, bloodGroup,
             distanceFromSchool, religion, category, nationality,
             medicalConditions, allergies,
             currentAddress, permanentAddress,
@@ -583,6 +647,14 @@ export async function updateStudentAction(formData: FormData) {
             aadharCardPath: newAadhar || existingStudent.aadharCardPath,
             transferCertificatePath: newTC || existingStudent.transferCertificatePath,
             parentPanCardPath: newPanCard || existingStudent.parentPanCardPath,
+            miscDoc1Title,
+            miscDoc1Path: newMiscDoc1 || existingStudent.miscDoc1Path,
+            miscDoc2Title,
+            miscDoc2Path: newMiscDoc2 || existingStudent.miscDoc2Path,
+            miscDoc3Title,
+            miscDoc3Path: newMiscDoc3 || existingStudent.miscDoc3Path,
+            miscDoc4Title,
+            miscDoc4Path: newMiscDoc4 || existingStudent.miscDoc4Path,
           },
         });
 
@@ -704,7 +776,7 @@ export async function updateStudentAction(formData: FormData) {
         prefix: "EDT-OK",
         details: {
           studentSrNumber: existingStudent.srNumber,
-          fullName: `${firstName} ${lastName}`,
+          fullName: updatedFullName,
           updatedBy: "Director (Executive Key)",
           status: "APPROVED_IMMEDIATELY",
           timestamp: new Date().toISOString(),
@@ -728,7 +800,7 @@ export async function updateStudentAction(formData: FormData) {
 
       return {
         success: true,
-        message: `Scholar "${existingStudent.srNumber}" (${firstName} ${lastName}) details updated immediately with Director Master Authorization.`,
+        message: `Scholar "${existingStudent.srNumber}" (${updatedFullName}) details updated immediately with Director Master Authorization.`,
       };
     } else {
       // ═══════════════════════════════════════════════════════════════
@@ -740,19 +812,29 @@ export async function updateStudentAction(formData: FormData) {
       const [
         newPhoto, newBirthCert, newAadhar, newTC,
         newFatherPhoto, newMotherPhoto, newPanCard,
+        newMiscDoc1, newMiscDoc2, newMiscDoc3, newMiscDoc4,
       ] = await Promise.all([
-        saveFileTmp(formData.get("photo")),
-        saveFileTmp(formData.get("birthCertificate")),
-        saveFileTmp(formData.get("aadharCard")),
-        saveFileTmp(formData.get("transferCertificate")),
-        saveFileTmp(formData.get("fatherPhoto")),
-        saveFileTmp(formData.get("motherPhoto")),
-        saveFileTmp(formData.get("parentPanCard")),
+        saveFileTmp(formData.get("photo"), false, "Student Photo"),
+        saveFileTmp(formData.get("birthCertificate"), true, "Birth Certificate"),
+        saveFileTmp(formData.get("aadharCard"), true, "Aadhaar Card"),
+        saveFileTmp(formData.get("transferCertificate"), true, "Transfer Certificate"),
+        saveFileTmp(formData.get("fatherPhoto"), false, "Father's Photo"),
+        saveFileTmp(formData.get("motherPhoto"), false, "Mother's Photo"),
+        saveFileTmp(formData.get("parentPanCard"), true, "Parent PAN Card"),
+        saveFileTmp(formData.get("miscDoc1"), true, "Miscellaneous Document 1"),
+        saveFileTmp(formData.get("miscDoc2"), true, "Miscellaneous Document 2"),
+        saveFileTmp(formData.get("miscDoc3"), true, "Miscellaneous Document 3"),
+        saveFileTmp(formData.get("miscDoc4"), true, "Miscellaneous Document 4"),
       ]);
+
+      const miscDoc1Title = resolveUpdatedMiscTitle(formData.get("miscDoc1Title"), existingStudent.miscDoc1Title, Boolean(newMiscDoc1), 1);
+      const miscDoc2Title = resolveUpdatedMiscTitle(formData.get("miscDoc2Title"), existingStudent.miscDoc2Title, Boolean(newMiscDoc2), 2);
+      const miscDoc3Title = resolveUpdatedMiscTitle(formData.get("miscDoc3Title"), existingStudent.miscDoc3Title, Boolean(newMiscDoc3), 3);
+      const miscDoc4Title = resolveUpdatedMiscTitle(formData.get("miscDoc4Title"), existingStudent.miscDoc4Title, Boolean(newMiscDoc4), 4);
 
       // Build the proposed data JSON payload with all fields preserved
       const proposedData: Record<string, unknown> = {
-        firstName, lastName,
+        firstName, middleName, lastName,
         dateOfBirth: dobRaw || null,
         gender, bloodGroup, distanceFromSchool,
         religion, category, nationality,
@@ -773,6 +855,10 @@ export async function updateStudentAction(formData: FormData) {
         parentPan: parentPanRaw || null,
         address,
         className, sessionYear,
+        miscDoc1Title,
+        miscDoc2Title,
+        miscDoc3Title,
+        miscDoc4Title,
       };
 
       // Build attached files map
@@ -784,6 +870,10 @@ export async function updateStudentAction(formData: FormData) {
       if (newFatherPhoto) attachedFiles.push({ fieldName: "fatherPhotoPath", tempPath: newFatherPhoto });
       if (newMotherPhoto) attachedFiles.push({ fieldName: "motherPhotoPath", tempPath: newMotherPhoto });
       if (newPanCard) attachedFiles.push({ fieldName: "parentPanCardPath", tempPath: newPanCard });
+      if (newMiscDoc1) attachedFiles.push({ fieldName: "miscDoc1Path", tempPath: newMiscDoc1 });
+      if (newMiscDoc2) attachedFiles.push({ fieldName: "miscDoc2Path", tempPath: newMiscDoc2 });
+      if (newMiscDoc3) attachedFiles.push({ fieldName: "miscDoc3Path", tempPath: newMiscDoc3 });
+      if (newMiscDoc4) attachedFiles.push({ fieldName: "miscDoc4Path", tempPath: newMiscDoc4 });
 
       // Create staging request — live data stays UNTOUCHED
       await prisma.studentEditRequest.create({
@@ -802,7 +892,7 @@ export async function updateStudentAction(formData: FormData) {
         prefix: "EDT-REQ",
         details: {
           studentSrNumber: existingStudent.srNumber,
-          fullName: `${firstName} ${lastName}`,
+          fullName: updatedFullName,
           updatedBy: "Staff Faculty",
           status: "PENDING_DIRECTOR_APPROVAL",
           timestamp: new Date().toISOString(),
@@ -817,7 +907,7 @@ export async function updateStudentAction(formData: FormData) {
 
       return {
         success: true,
-        message: `Scholar "${existingStudent.srNumber}" (${firstName} ${lastName}) update request submitted to Director's Governance Desk for Maker-Checker approval. The live record remains unchanged until approved.`,
+        message: `Scholar "${existingStudent.srNumber}" (${updatedFullName}) update request submitted to Director's Governance Desk for Maker-Checker approval. The live record remains unchanged until approved.`,
       };
     }
   } catch (error: unknown) {
@@ -829,35 +919,134 @@ export async function updateStudentAction(formData: FormData) {
   }
 }
 
-// Helper to save files to TEMP directory for staging (Task 5)
-async function saveFileTmp(file: unknown): Promise<string | null> {
-  if (!file || typeof file === "string" || !(file instanceof Blob) || file.size === 0) {
-    return null;
-  }
+// Helper to save files to TEMP directory for staging (validated, UUID-named)
+async function saveFileTmp(
+  file: unknown,
+  allowPdf: boolean = true,
+  fieldLabel: string = "Enclosure"
+): Promise<string | null> {
+  return saveEnclosureFile(file, { scope: "temp", allowPdf, fieldLabel });
+}
 
+/**
+ * Loads the complete student record (with safely decrypted credentials) for EditStudentModal.
+ * Prevents Directory quick-edit from overwriting unloaded fields with defaults/blanks.
+ */
+export async function getStudentEditDataAction(
+  srNumber: string
+): Promise<{ success: boolean; data?: StudentEditData; error?: string }> {
   try {
-    const arrayBuffer = await file.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-
-    const tempDir = path.join(process.cwd(), "storage", "enclosures", "temp");
-
-    try {
-      await fs.access(tempDir);
-    } catch {
-      await fs.mkdir(tempDir, { recursive: true });
+    const rawSr = srNumber?.trim();
+    if (!rawSr) {
+      return { success: false, error: "Scholar Register Number is required." };
     }
 
-    const rawName = (file as { name?: string }).name || "enclosure";
-    const cleanName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const filename = `${Date.now()}-${cleanName}`;
-    const filePath = path.join(tempDir, filename);
+    const student = await prisma.student.findFirst({
+      where: {
+        OR: [
+          { srNumber: rawSr },
+          { srNumber: rawSr.toUpperCase() },
+          { srNumber: rawSr.toLowerCase() },
+        ],
+      },
+      include: {
+        parents: true,
+        academicSessions: {
+          orderBy: { createdAt: "desc" },
+        },
+      },
+    });
 
-    await fs.writeFile(filePath, buffer);
+    if (!student) {
+      return { success: false, error: `Student "${rawSr}" not found.` };
+    }
 
-    return filename;
-  } catch (err) {
-    console.error("Error saving temp file enclosure:", err);
-    return null;
+    const father = student.parents.find((p) => p.relationType?.toLowerCase() === "father");
+    const mother = student.parents.find((p) => p.relationType?.toLowerCase() === "mother");
+    const primaryParent = father || mother || student.parents[0];
+
+    const sortedSessions = [...student.academicSessions].sort((a, b) => {
+      const yA = parseSessionStartYear(a.sessionYear) ?? 0;
+      const yB = parseSessionStartYear(b.sessionYear) ?? 0;
+      if (yA !== yB) return yB - yA;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+    const latestSession = sortedSessions[0];
+
+    const className =
+      student.currentClass || latestSession?.className || student.admissionClass || "Nursery - PP3";
+    const sessionYear =
+      latestSession?.sessionYear || student.admissionSession || CURRENT_SESSION;
+
+    const decryptedStudentAadhar = student.aadharNumber ? decryptData(student.aadharNumber) : null;
+    const decryptedApaar = student.apaarId ? decryptData(student.apaarId) : null;
+    const decryptedFatherAadhar = father?.aadharNumber ? decryptData(father.aadharNumber) : null;
+    const decryptedMotherAadhar = mother?.aadharNumber ? decryptData(mother.aadharNumber) : null;
+    const rawPan = father?.panNumber || mother?.panNumber || primaryParent?.panNumber;
+    const decryptedParentPan = rawPan ? decryptData(rawPan) : null;
+
+    const data: StudentEditData = {
+      srNumber: student.srNumber,
+      firstName: student.firstName,
+      middleName: student.middleName,
+      lastName: student.lastName,
+      dateOfBirth: student.dateOfBirth ? student.dateOfBirth.toISOString() : null,
+      gender: student.gender,
+      bloodGroup: student.bloodGroup,
+      distanceFromSchool: student.distanceFromSchool,
+      religion: student.religion,
+      category: student.category,
+      nationality: student.nationality,
+      medicalConditions: student.medicalConditions,
+      allergies: student.allergies,
+      className,
+      sessionYear,
+      admissionDate: student.admissionDate ? student.admissionDate.toISOString() : null,
+      admissionClass: student.admissionClass,
+      admissionSession: student.admissionSession,
+      aadharNumber: decryptedStudentAadhar,
+      penNumber: student.penNumber,
+      apaarId: decryptedApaar,
+      motherIncome: student.motherIncome,
+      currentAddress: student.currentAddress,
+      permanentAddress: student.permanentAddress,
+      fatherName: father ? `${father.firstName} ${father.lastName}`.trim() : "",
+      fatherPhone: father?.phoneNumber,
+      fatherOccupation: father?.occupation,
+      fatherEducation: father?.educationQualification,
+      fatherIncome: father?.annualIncome,
+      fatherAadhar: decryptedFatherAadhar,
+      motherName: mother ? `${mother.firstName} ${mother.lastName}`.trim() : "",
+      motherPhone: mother?.phoneNumber,
+      motherOccupation: mother?.occupation,
+      motherEducation: mother?.educationQualification,
+      motherAadhar: decryptedMotherAadhar,
+      parentPan: decryptedParentPan,
+      address:
+        student.currentAddress ||
+        student.permanentAddress ||
+        father?.address ||
+        mother?.address ||
+        primaryParent?.address,
+      photoPath: student.photoPath,
+      transferCertificatePath: student.transferCertificatePath,
+      miscDoc1Title: student.miscDoc1Title,
+      miscDoc1Path: student.miscDoc1Path,
+      miscDoc2Title: student.miscDoc2Title,
+      miscDoc2Path: student.miscDoc2Path,
+      miscDoc3Title: student.miscDoc3Title,
+      miscDoc3Path: student.miscDoc3Path,
+      miscDoc4Title: student.miscDoc4Title,
+      miscDoc4Path: student.miscDoc4Path,
+    };
+
+    return { success: true, data };
+  } catch (error: unknown) {
+    console.error("Failed to fetch full student edit data:", error);
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : "Failed to load student details for editing.",
+    };
   }
 }
 

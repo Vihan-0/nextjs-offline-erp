@@ -19,13 +19,17 @@ import {
   ShieldCheck,
   Building,
   Sparkles,
+  Eye,
+  Paperclip,
 } from "lucide-react";
 import { updateStudentAction } from "@/actions/student";
 import { MASTER_CLASS_HIERARCHY } from "@/lib/classHierarchy";
+import { getEnclosureUrl } from "@/lib/enclosures";
 
 export interface StudentEditData {
   srNumber: string;
   firstName: string;
+  middleName?: string | null;
   lastName: string;
   dateOfBirth?: string | Date | null;
   gender?: string;
@@ -61,6 +65,15 @@ export interface StudentEditData {
   penNumber?: string | null;
   apaarId?: string | null;
   photoPath?: string | null;
+  transferCertificatePath?: string | null;
+  miscDoc1Title?: string | null;
+  miscDoc1Path?: string | null;
+  miscDoc2Title?: string | null;
+  miscDoc2Path?: string | null;
+  miscDoc3Title?: string | null;
+  miscDoc3Path?: string | null;
+  miscDoc4Title?: string | null;
+  miscDoc4Path?: string | null;
 }
 
 interface EditStudentModalProps {
@@ -77,6 +90,7 @@ export function EditStudentModal({ student, isOpen, onClose }: EditStudentModalP
 
   // Form State
   const [firstName, setFirstName] = useState(student.firstName || "");
+  const [middleName, setMiddleName] = useState(student.middleName || "");
   const [lastName, setLastName] = useState(student.lastName || "");
   const [dateOfBirth, setDateOfBirth] = useState<string>(() => {
     if (!student.dateOfBirth) return "";
@@ -95,9 +109,9 @@ export function EditStudentModal({ student, isOpen, onClose }: EditStudentModalP
   const [allergies, setAllergies] = useState(student.allergies || "");
 
   // Academic
-  const [className, setClassName] = useState(student.className || "CLASS I");
+  const [className, setClassName] = useState(student.className || "Class 1");
   const [sessionYear, setSessionYear] = useState(student.sessionYear || "2026-2027");
-  const [admissionClass, setAdmissionClass] = useState(student.admissionClass || student.className || "CLASS I");
+  const [admissionClass, setAdmissionClass] = useState(student.admissionClass || student.className || "Class 1");
   const [admissionSession, setAdmissionSession] = useState(student.admissionSession || student.sessionYear || "2026-2027");
   const [admissionDate, setAdmissionDate] = useState<string>(() => {
     if (!student.admissionDate) return "";
@@ -151,6 +165,16 @@ export function EditStudentModal({ student, isOpen, onClose }: EditStudentModalP
   const [fatherPhotoFile, setFatherPhotoFile] = useState<File | null>(null);
   const [motherPhotoFile, setMotherPhotoFile] = useState<File | null>(null);
 
+  // Miscellaneous Documents (1-4)
+  const [miscDoc1Title, setMiscDoc1Title] = useState(student.miscDoc1Title || "");
+  const [miscDoc2Title, setMiscDoc2Title] = useState(student.miscDoc2Title || "");
+  const [miscDoc3Title, setMiscDoc3Title] = useState(student.miscDoc3Title || "");
+  const [miscDoc4Title, setMiscDoc4Title] = useState(student.miscDoc4Title || "");
+  const [miscDoc1File, setMiscDoc1File] = useState<File | null>(null);
+  const [miscDoc2File, setMiscDoc2File] = useState<File | null>(null);
+  const [miscDoc3File, setMiscDoc3File] = useState<File | null>(null);
+  const [miscDoc4File, setMiscDoc4File] = useState<File | null>(null);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -162,6 +186,7 @@ export function EditStudentModal({ student, isOpen, onClose }: EditStudentModalP
       const formData = new FormData();
       formData.append("srNumber", student.srNumber);
       formData.append("firstName", firstName);
+      formData.append("middleName", middleName);
       formData.append("lastName", lastName);
       if (dateOfBirth) formData.append("dateOfBirth", dateOfBirth);
       formData.append("gender", gender);
@@ -208,6 +233,15 @@ export function EditStudentModal({ student, isOpen, onClose }: EditStudentModalP
       if (panFile) formData.append("parentPanCard", panFile);
       if (fatherPhotoFile) formData.append("fatherPhoto", fatherPhotoFile);
       if (motherPhotoFile) formData.append("motherPhoto", motherPhotoFile);
+
+      formData.append("miscDoc1Title", miscDoc1Title);
+      formData.append("miscDoc2Title", miscDoc2Title);
+      formData.append("miscDoc3Title", miscDoc3Title);
+      formData.append("miscDoc4Title", miscDoc4Title);
+      if (miscDoc1File) formData.append("miscDoc1", miscDoc1File);
+      if (miscDoc2File) formData.append("miscDoc2", miscDoc2File);
+      if (miscDoc3File) formData.append("miscDoc3", miscDoc3File);
+      if (miscDoc4File) formData.append("miscDoc4", miscDoc4File);
 
       const res = await updateStudentAction(formData);
 
@@ -266,44 +300,40 @@ export function EditStudentModal({ student, isOpen, onClose }: EditStudentModalP
           <button
             type="button"
             onClick={() => setActiveTab("demographics")}
-            className={`px-3 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer shrink-0 ${
-              activeTab === "demographics"
+            className={`px-3 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer shrink-0 ${activeTab === "demographics"
                 ? "bg-zinc-800 text-amber-300 border-t-2 border-amber-400"
                 : "text-zinc-400 hover:text-zinc-200"
-            }`}
+              }`}
           >
             1. Scholar Demographics
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("parents")}
-            className={`px-3 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer shrink-0 ${
-              activeTab === "parents"
+            className={`px-3 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer shrink-0 ${activeTab === "parents"
                 ? "bg-zinc-800 text-amber-300 border-t-2 border-amber-400"
                 : "text-zinc-400 hover:text-zinc-200"
-            }`}
+              }`}
           >
             2. Parents & Contact
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("academic")}
-            className={`px-3 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer shrink-0 ${
-              activeTab === "academic"
+            className={`px-3 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer shrink-0 ${activeTab === "academic"
                 ? "bg-zinc-800 text-amber-300 border-t-2 border-amber-400"
                 : "text-zinc-400 hover:text-zinc-200"
-            }`}
+              }`}
           >
             3. Class & Health
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("documents")}
-            className={`px-3 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer shrink-0 ${
-              activeTab === "documents"
+            className={`px-3 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer shrink-0 ${activeTab === "documents"
                 ? "bg-zinc-800 text-amber-300 border-t-2 border-amber-400"
                 : "text-zinc-400 hover:text-zinc-200"
-            }`}
+              }`}
           >
             4. Enclosures & Photos
           </button>
@@ -312,11 +342,10 @@ export function EditStudentModal({ student, isOpen, onClose }: EditStudentModalP
         {/* Feedback Alert */}
         {status && (
           <div
-            className={`mx-6 mt-4 p-3 rounded-2xl text-xs font-bold flex items-center gap-2 border ${
-              status.success
+            className={`mx-6 mt-4 p-3 rounded-2xl text-xs font-bold flex items-center gap-2 border ${status.success
                 ? "bg-emerald-950/80 text-emerald-200 border-emerald-800"
                 : "bg-rose-950/80 text-rose-200 border-rose-800"
-            }`}
+              }`}
           >
             {status.success ? (
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -332,7 +361,7 @@ export function EditStudentModal({ student, isOpen, onClose }: EditStudentModalP
           {/* TAB 1: Demographics */}
           {activeTab === "demographics" && (
             <div className="space-y-4 animate-in fade-in duration-150">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-zinc-300 mb-1">
                     First Name <span className="text-rose-400">*</span>
@@ -344,6 +373,19 @@ export function EditStudentModal({ student, isOpen, onClose }: EditStudentModalP
                     onChange={(e) => setFirstName(e.target.value)}
                     className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-zinc-100 font-bold uppercase focus:ring-1 focus:ring-amber-500 focus:outline-none"
                     placeholder="e.g. AARAV"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-zinc-300 mb-1">
+                    Middle Name <span className="text-zinc-500 font-normal">(Optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={middleName}
+                    onChange={(e) => setMiddleName(e.target.value)}
+                    className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-zinc-100 font-bold uppercase focus:ring-1 focus:ring-amber-500 focus:outline-none"
+                    placeholder="e.g. KUMAR"
                   />
                 </div>
 
@@ -884,6 +926,111 @@ export function EditStudentModal({ student, isOpen, onClose }: EditStudentModalP
                     onChange={(e) => setMotherPhotoFile(e.target.files?.[0] || null)}
                     className="w-full text-xs text-zinc-400 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-zinc-800 file:text-zinc-200 hover:file:bg-zinc-700 cursor-pointer"
                   />
+                </div>
+
+                {/* 7. Previous School Transfer Certificate (T.C.) */}
+                <div className="bg-zinc-900/60 p-3.5 rounded-2xl border border-zinc-800 space-y-2 sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-bold text-zinc-200">📄 Transfer Certificate (Previous School T.C.)</label>
+                    {student.transferCertificatePath && (
+                      <a
+                        href={getEnclosureUrl(student.transferCertificatePath)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-400 hover:text-cyan-300"
+                      >
+                        <Eye className="w-3 h-3" />
+                        View Current
+                      </a>
+                    )}
+                  </div>
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    onChange={(e) => setTcFile(e.target.files?.[0] || null)}
+                    className="w-full text-xs text-zinc-400 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-zinc-800 file:text-zinc-200 hover:file:bg-zinc-700 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              {/* Miscellaneous Documents (Slots 1-4) */}
+              <div className="pt-4 border-t border-zinc-800 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5" />
+                    Miscellaneous Documents (Up to 4 Optional Enclosures)
+                  </h3>
+                  <span className="text-[10px] text-zinc-500">PDF / JPG / PNG • Max 5MB</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {[
+                    {
+                      num: 1,
+                      title: miscDoc1Title,
+                      setTitle: setMiscDoc1Title,
+                      existingPath: student.miscDoc1Path,
+                      setFile: setMiscDoc1File,
+                    },
+                    {
+                      num: 2,
+                      title: miscDoc2Title,
+                      setTitle: setMiscDoc2Title,
+                      existingPath: student.miscDoc2Path,
+                      setFile: setMiscDoc2File,
+                    },
+                    {
+                      num: 3,
+                      title: miscDoc3Title,
+                      setTitle: setMiscDoc3Title,
+                      existingPath: student.miscDoc3Path,
+                      setFile: setMiscDoc3File,
+                    },
+                    {
+                      num: 4,
+                      title: miscDoc4Title,
+                      setTitle: setMiscDoc4Title,
+                      existingPath: student.miscDoc4Path,
+                      setFile: setMiscDoc4File,
+                    },
+                  ].map((slot) => (
+                    <div
+                      key={slot.num}
+                      className="bg-zinc-900/60 p-3.5 rounded-2xl border border-zinc-800 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-zinc-200">
+                          Misc Document {slot.num}
+                        </span>
+                        {slot.existingPath ? (
+                          <a
+                            href={getEnclosureUrl(slot.existingPath)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-400 hover:text-cyan-300"
+                          >
+                            <Eye className="w-3 h-3" />
+                            View Current
+                          </a>
+                        ) : (
+                          <span className="text-[10px] text-zinc-500">Not uploaded</span>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        value={slot.title}
+                        onChange={(e) => slot.setTitle(e.target.value)}
+                        placeholder={`Document ${slot.num} Title (e.g. Caste Cert)`}
+                        className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-zinc-100 focus:ring-1 focus:ring-amber-500 focus:outline-none"
+                      />
+                      <input
+                        type="file"
+                        accept="image/*,application/pdf"
+                        onChange={(e) => slot.setFile(e.target.files?.[0] || null)}
+                        className="w-full text-xs text-zinc-400 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-zinc-800 file:text-zinc-200 hover:file:bg-zinc-700 cursor-pointer"
+                      />
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>

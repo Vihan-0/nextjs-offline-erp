@@ -2,7 +2,7 @@
  * Master Class Hierarchy & Utilities
  *
  * Central source of truth for the school's class progression order,
- * automatic currentClass calculation from backdated admissions,
+ * optional retrospective admission suggestion, deterministic promotion helpers,
  * and strict class-to-report-card route mapping.
  */
 
@@ -33,28 +33,21 @@ export type MasterClassName = (typeof MASTER_CLASS_HIERARCHY)[number];
 /**
  * Normalization map: maps any legacy or variant class string to
  * its canonical MASTER_CLASS_HIERARCHY index.
- *
- * This ensures backward compatibility with existing DB records
- * that store "NURSERY", "LKG", "UKG", "CLASS I", etc.
  */
 const CLASS_NAME_TO_INDEX: Record<string, number> = {};
 
-// Build the normalization map
 function addVariants(index: number, ...variants: string[]) {
   for (const v of variants) {
     CLASS_NAME_TO_INDEX[v.toUpperCase().trim()] = index;
   }
 }
 
-// Index 0: Nursery - PP3
 addVariants(0, "Nursery - PP3", "NURSERY - PP3", "NURSERY", "PP3", "PRE-PRIMARY 3", "PRE PRIMARY 3");
-// Index 1: LKG - PP2
 addVariants(1, "LKG - PP2", "LKG", "PP2", "L.K.G", "L.K.G.", "LOWER KG", "LOWER KINDERGARTEN", "PRE-PRIMARY 2", "PRE PRIMARY 2");
-// Index 2: UKG - PP1
 addVariants(2, "UKG - PP1", "UKG", "PP1", "U.K.G", "U.K.G.", "UPPER KG", "UPPER KINDERGARTEN", "PRE-PRIMARY 1", "PRE PRIMARY 1");
-// Index 3-14: Class 1 through Class 12
+
 for (let i = 1; i <= 12; i++) {
-  const idx = i + 2; // offset by pre-primary count
+  const idx = i + 2;
   const roman = toRoman(i);
   addVariants(
     idx,
@@ -63,6 +56,8 @@ for (let i = 1; i <= 12; i++) {
     `CLASS ${roman}`,
     `CLASS-${i}`,
     `CLASS-${roman}`,
+    `CLASS - ${i}`,
+    `CLASS - ${roman}`,
     `${i}`,
     `${roman}`,
     `STD ${i}`,
@@ -73,7 +68,7 @@ for (let i = 1; i <= 12; i++) {
 }
 
 /** Simple integer to Roman numeral (1-12 range). */
-function toRoman(n: number): string {
+export function toRoman(n: number): string {
   const map: [number, string][] = [
     [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"],
   ];
@@ -89,22 +84,23 @@ function toRoman(n: number): string {
 }
 
 // ========================================================
-// CURRENT CLASS CALCULATION (Backdated Admissions)
+// SESSION & PROGRESSION UTILITIES
 // ========================================================
+
+/** Fallback active session constant (prefer SchoolSettings.activeSessionYear on server). */
+export const CURRENT_SESSION = "2026-2027";
 
 /**
  * Extract the start year from a session string.
- * Supports both "2023-2024" and "2023-24" formats.
+ * Supports "2023-2024", "2023-24", "2023/24", and "2023".
  */
 export function parseSessionStartYear(session: string): number | null {
   if (!session) return null;
   const clean = session.trim();
 
-  // Try "YYYY-YYYY" or "YYYY-YY"
-  const match = clean.match(/^(\d{4})\s*[-–]\s*\d{2,4}$/);
+  const match = clean.match(/^(\d{4})\s*[-–/]\s*\d{2,4}$/);
   if (match) return parseInt(match[1], 10);
 
-  // Try just "YYYY"
   const yearMatch = clean.match(/^(\d{4})$/);
   if (yearMatch) return parseInt(yearMatch[1], 10);
 
@@ -113,18 +109,34 @@ export function parseSessionStartYear(session: string): number | null {
 
 /**
  * Normalizes any session format into canonical "YYYY-YYYY" format.
- * Examples:
- *   "2026-27"   -> "2026-2027"
- *   "2026-2027" -> "2026-2027"
- *   "2026/27"   -> "2026-2027"
- *   "2026"      -> "2026-2027"
  */
-export function normalizeSessionYear(session?: string | null): string {
-  if (!session || typeof session !== "string") return CURRENT_SESSION;
+export function normalizeSessionYear(session?: string | null, fallback: string = CURRENT_SESSION): string {
+  if (!session || typeof session !== "string") return fallback;
   const clean = session.trim();
   const start = parseSessionStartYear(clean);
-  if (!start) return clean || CURRENT_SESSION;
+  if (!start) return clean || fallback;
   return `${start}-${start + 1}`;
+}
+
+/**
+ * Returns the next academic session year (e.g., "2026-2027" -> "2027-2028").
+ */
+export function getNextSessionYear(sessionYear: string): string {
+  const start = parseSessionStartYear(sessionYear);
+  if (!start) return CURRENT_SESSION;
+  return `${start + 1}-${start + 2}`;
+}
+
+/**
+ * Builds a descending list of academic session years anchored around the school's active session.
+ */
+export function getAvailableSessionYears(activeSessionYear: string = CURRENT_SESSION): string[] {
+  const start = parseSessionStartYear(activeSessionYear) ?? 2026;
+  const years: string[] = [];
+  for (let y = start + 1; y >= start - 6; y--) {
+    years.push(`${y}-${y + 1}`);
+  }
+  return years;
 }
 
 /**
@@ -154,18 +166,23 @@ export function resolveCanonicalClassName(className: string): string {
   if (idx >= 0 && idx < MASTER_CLASS_HIERARCHY.length) {
     return MASTER_CLASS_HIERARCHY[idx];
   }
-  return className; // Fallback: return as-is
+  return className;
 }
 
 /**
- * Calculates the current class based on admission class, admission session,
- * and current active session, advancing through the master hierarchy.
- *
- * Example:
- *   admissionClass = "Nursery - PP3"
- *   admissionSession = "2023-2024"
- *   currentSession = "2026-2027"
- *   gap = 3 years → Nursery(0) + 3 = index 3 → "Class 1"
+ * Returns the next class in MASTER_CLASS_HIERARCHY, or null if Class 12 (graduating) or unrecognized.
+ */
+export function getNextClassInHierarchy(className: string): string | null {
+  const idx = resolveClassIndex(className);
+  if (idx < 0 || idx >= MASTER_CLASS_HIERARCHY.length - 1) {
+    return null;
+  }
+  return MASTER_CLASS_HIERARCHY[idx + 1];
+}
+
+/**
+ * Optional suggestion helper for retrospective backdated admissions ONLY.
+ * Never use this to override a student's actual chronologically latest AcademicSession.
  */
 export function calculateCurrentClass(
   admissionClass: string,
@@ -173,26 +190,17 @@ export function calculateCurrentClass(
   currentSession: string
 ): string {
   const admissionIndex = resolveClassIndex(admissionClass);
-  if (admissionIndex < 0) {
-    // Unrecognized class — return the admission class as-is
-    return admissionClass;
-  }
+  if (admissionIndex < 0) return admissionClass;
 
   const admissionYear = parseSessionStartYear(admissionSession);
   const currentYear = parseSessionStartYear(currentSession);
-
   if (admissionYear === null || currentYear === null) {
-    // Can't compute gap — return admission class
     return MASTER_CLASS_HIERARCHY[admissionIndex];
   }
 
   const gap = currentYear - admissionYear;
-  if (gap <= 0) {
-    // Same year or future — no advancement
-    return MASTER_CLASS_HIERARCHY[admissionIndex];
-  }
+  if (gap <= 0) return MASTER_CLASS_HIERARCHY[admissionIndex];
 
-  // Advance through hierarchy, cap at Class 12 (last index)
   const newIndex = Math.min(admissionIndex + gap, MASTER_CLASS_HIERARCHY.length - 1);
   return MASTER_CLASS_HIERARCHY[newIndex];
 }
@@ -200,7 +208,6 @@ export function calculateCurrentClass(
 /**
  * Generates an array of all sessions (including intermediate years) from the admission session
  * up to the current session, incrementing the class according to the hierarchy.
- * Returns an array of objects { sessionYear: string, className: string }.
  */
 export function generateIntermediateSessions(
   admissionClass: string,
@@ -209,13 +216,11 @@ export function generateIntermediateSessions(
 ): Array<{ sessionYear: string; className: string }> {
   const admissionIndex = resolveClassIndex(admissionClass);
   if (admissionIndex < 0) {
-    // Unrecognized class — just return the admission session
     return [{ sessionYear: admissionSession, className: admissionClass }];
   }
 
   const admissionYear = parseSessionStartYear(admissionSession);
   const currentYear = parseSessionStartYear(currentSession);
-
   if (admissionYear === null || currentYear === null) {
     return [{ sessionYear: admissionSession, className: MASTER_CLASS_HIERARCHY[admissionIndex] }];
   }
@@ -226,27 +231,19 @@ export function generateIntermediateSessions(
   }
 
   const sessions: Array<{ sessionYear: string; className: string }> = [];
-  
-  // Loop from admission year to current year (inclusive)
   for (let i = 0; i <= gap; i++) {
     const yearStart = admissionYear + i;
-    const yearEnd = yearStart + 1;
-    const sessionString = `${yearStart}-${yearEnd}`;
-    
+    const sessionString = `${yearStart}-${yearStart + 1}`;
     const index = Math.min(admissionIndex + i, MASTER_CLASS_HIERARCHY.length - 1);
-    const cls = MASTER_CLASS_HIERARCHY[index];
-    
-    sessions.push({ sessionYear: sessionString, className: cls });
+    sessions.push({ sessionYear: sessionString, className: MASTER_CLASS_HIERARCHY[index] });
   }
-
   return sessions;
 }
 
 // ========================================================
-// STRICT REPORT CARD ROUTE MAPPING (Task 3)
+// GRADING, TERM NORMALIZATION & REPORT CARD HELPERS
 // ========================================================
 
-/** Exact-match sets for strict pre-primary class separation. */
 const PRE_PRIMARY_NURSERY = new Set(["NURSERY - PP3", "NURSERY", "PP3"]);
 const PRE_PRIMARY_LKG = new Set(["LKG - PP2", "LKG", "PP2", "L.K.G", "L.K.G."]);
 const PRE_PRIMARY_UKG = new Set(["UKG - PP1", "UKG", "PP1", "U.K.G", "U.K.G."]);
@@ -254,8 +251,6 @@ const PRE_PRIMARY_UKG = new Set(["UKG - PP1", "UKG", "PP1", "U.K.G", "U.K.G."]);
 const MID_LEVELS = new Set<string>();
 const SECONDARY = new Set<string>();
 
-// Build the sets from the hierarchy:
-// Mid-Levels: Class 3 through Class 8 (Classes III–VIII)
 for (let i = 3; i <= 8; i++) {
   const roman = toRoman(i);
   MID_LEVELS.add(`CLASS ${i}`);
@@ -267,7 +262,6 @@ for (let i = 3; i <= 8; i++) {
   MID_LEVELS.add(roman);
 }
 
-// Secondary & Senior Secondary: Class 9 through Class 12 (Classes IX–XII)
 for (let i = 9; i <= 12; i++) {
   const roman = toRoman(i);
   SECONDARY.add(`CLASS ${i}`);
@@ -288,7 +282,8 @@ export interface ReportCardRouteInfo {
 
 /**
  * Standard Letter Grade Converter for Classes up to Class 2 (Nursery to Class 2).
- * Brackets: 91-100% = A+, 81-90% = A, 71-80% = B+, 61-70% = B, 51-60% = C+, 41-50% = C, 33-40% = D, <33% = E
+ * Lower Primary legend uses: A+ (Best), A (Very Good), B (Good), C (Special Attention Required).
+ * Full 8-band letter grades (A+, A, B+, B, C+, C, D, E) are preserved for Registers.
  */
 export function convertScoreOrGradeToLetterGrade(
   value: string | number | null | undefined,
@@ -299,6 +294,8 @@ export function convertScoreOrGradeToLetterGrade(
   if (!str) return "";
 
   const upper = str.toUpperCase();
+  if (upper === "AB" || upper === "ABSENT") return "AB";
+  if (upper === "ML" || upper === "LEAVE") return "ML";
   if (["A+", "A", "B+", "B", "C+", "C", "D", "E"].includes(upper)) {
     return upper;
   }
@@ -329,30 +326,276 @@ export function convertScoreOrGradeToLetterGrade(
 }
 
 /**
+ * Converts any numeric score or letter grade strictly onto the 4-band Lower Primary legend:
+ * A+ (Best, >=85%), A (Very Good, >=70%), B (Good, >=50%), C (Special Attention Required, <50%).
+ */
+export function convertToLowerPrimaryLegendGrade(
+  value: string | number | null | undefined,
+  maxMarks: number = 100
+): string {
+  if (value === null || value === undefined || value === "") return "";
+  const str = String(value).trim();
+  if (!str) return "";
+  const upper = str.toUpperCase();
+  if (upper === "AB" || upper === "ABSENT") return "AB";
+  if (upper === "ML" || upper === "LEAVE") return "ML";
+  if (upper === "A+" || upper === "A1" || upper === "****" || upper === "BEST") return "A+";
+  if (upper === "A" || upper === "A2" || upper === "B+" || upper === "B1" || upper === "***" || upper === "VERY GOOD") return "A";
+  if (upper === "B" || upper === "B2" || upper === "C+" || upper === "C1" || upper === "**" || upper === "GOOD") return "B";
+  if (upper === "C" || upper === "C2" || upper === "D" || upper === "D1" || upper === "D2" || upper === "E" || upper === "E1" || upper === "E2" || upper === "*" || upper === "SPECIAL ATTENTION") return "C";
+
+  const num = typeof value === "number" ? value : parseFloat(str);
+  if (!isNaN(num)) {
+    const max = maxMarks > 0 ? maxMarks : 100;
+    const pct = (num / max) * 100;
+    if (pct >= 85) return "A+";
+    if (pct >= 70) return "A";
+    if (pct >= 50) return "B";
+    return "C";
+  }
+
+  return str;
+}
+
+/**
  * Normalizes exam/term names to canonical 4-term keys: "term1" | "term2" | "term3" | "term4".
- * Handles Term 1/I/UT1, Term 2/II/Half Yearly, Term 3/III/UT3, Term 4/IV/Annual.
- * Order of evaluation protects against "I" matching in "II", "III", and "IV".
+ * Explicitly distinguishes "Unit Test 2" / "Assessment 2" (-> term3) from "Term 2" / "Half Yearly" (-> term2).
  */
 export function normalizeTermKey(examType: string | null | undefined): "term1" | "term2" | "term3" | "term4" | null {
   if (!examType) return null;
   const t = examType.trim().toUpperCase();
-  // Check Term 4 / IV / Annual
-  if (t === "IV" || t === "TERM 4" || t === "TERM IV" || t === "ANNUAL" || t === "FINAL" || t === "T4" || /\b(iv|4|annual|final)\b/i.test(t)) {
+
+  // Term 4 / IV / Annual / Final
+  if (
+    t === "IV" ||
+    t === "TERM 4" ||
+    t === "TERM IV" ||
+    t === "TERM-4" ||
+    t === "TERM-IV" ||
+    t === "ANNUAL" ||
+    t === "ANNUAL EXAM" ||
+    t === "FINAL" ||
+    t === "FINAL EXAM" ||
+    t === "YEARLY" ||
+    t === "T4" ||
+    /\b(iv|4|annual|final|yearly)\b/i.test(t)
+  ) {
     return "term4";
   }
-  // Check Term 3 / III / UT 3
-  if (t === "III" || t === "TERM 3" || t === "TERM III" || t === "UT3" || t === "T3" || /\b(iii|3)\b/i.test(t)) {
+
+  // Term 3 / III / Unit Test 2 / UT2 / Assessment 2 (MUST check BEFORE generic "2")
+  if (
+    t === "III" ||
+    t === "TERM 3" ||
+    t === "TERM III" ||
+    t === "TERM-3" ||
+    t === "TERM-III" ||
+    t === "UT2" ||
+    t === "UT 2" ||
+    t === "UT-2" ||
+    t === "UNIT TEST 2" ||
+    t === "UNIT TEST-2" ||
+    t === "UNIT TEST - 2" ||
+    t === "ASSESSMENT 2" ||
+    t === "ASSESSMENT-2" ||
+    t === "ASS 2" ||
+    t === "ASS2" ||
+    t === "UT3" ||
+    t === "T3" ||
+    /\b(iii|3|ut\s*-?\s*2|unit\s+test\s*-?\s*2|assessment\s*-?\s*2|ass\s*-?\s*2)\b/i.test(t)
+  ) {
     return "term3";
   }
-  // Check Term 2 / II / Half Yearly / UT 2
-  if (t === "II" || t === "TERM 2" || t === "TERM II" || t === "HALF" || t === "HALF YEARLY" || t === "HALF-YEARLY" || t === "HY" || t === "T2" || /\b(ii|2|half)\b/i.test(t)) {
+
+  // Term 2 / II / Half Yearly / Mid Term
+  if (
+    t === "II" ||
+    t === "TERM 2" ||
+    t === "TERM II" ||
+    t === "TERM-2" ||
+    t === "TERM-II" ||
+    t === "HALF" ||
+    t === "HALF YEARLY" ||
+    t === "HALF-YEARLY" ||
+    t === "HALFYEARLY" ||
+    t === "MID TERM" ||
+    t === "MID-TERM" ||
+    t === "HY" ||
+    t === "T2" ||
+    /\b(ii|2|half|hy|mid)\b/i.test(t)
+  ) {
     return "term2";
   }
-  // Check Term 1 / I / UT 1
-  if (t === "I" || t === "TERM 1" || t === "TERM I" || t === "UT1" || t === "T1" || /\b(i|1)\b/i.test(t)) {
+
+  // Term 1 / I / Unit Test 1 / UT1 / Assessment 1
+  if (
+    t === "I" ||
+    t === "TERM 1" ||
+    t === "TERM I" ||
+    t === "TERM-1" ||
+    t === "TERM-I" ||
+    t === "UT1" ||
+    t === "UT 1" ||
+    t === "UT-1" ||
+    t === "UNIT TEST 1" ||
+    t === "UNIT TEST-1" ||
+    t === "UNIT TEST - 1" ||
+    t === "ASSESSMENT 1" ||
+    t === "ASSESSMENT-1" ||
+    t === "ASS 1" ||
+    t === "ASS1" ||
+    t === "T1" ||
+    /\b(i|1|ut\s*-?\s*1|unit\s+test\s*-?\s*1|assessment\s*-?\s*1|ass\s*-?\s*1)\b/i.test(t)
+  ) {
     return "term1";
   }
+
   return null;
+}
+
+/**
+ * Formats an integer rank cleanly with ordinal suffix (1 -> "1st ( R )", 11 -> "11th ( R )").
+ */
+export function formatOrdinalRank(rank: number | string | null | undefined): string {
+  if (rank === null || rank === undefined || rank === "") return "";
+  if (typeof rank === "string") {
+    const trimmed = rank.trim();
+    if (!trimmed || trimmed === "—") return "";
+    const numOnly = parseInt(trimmed, 10);
+    if (!isNaN(numOnly) && String(numOnly) === trimmed) {
+      return formatOrdinalRank(numOnly);
+    }
+    return trimmed;
+  }
+  const n = Math.floor(rank);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const mod100 = n % 100;
+  let suffix = "th";
+  if (mod100 < 11 || mod100 > 13) {
+    if (n % 10 === 1) suffix = "st";
+    else if (n % 10 === 2) suffix = "nd";
+    else if (n % 10 === 3) suffix = "rd";
+  }
+  return `${n}${suffix} ( R )`;
+}
+
+/**
+ * Strips any accidental duplicate "Promoted to " prefix from a class/result string.
+ */
+export function stripPromotedPrefix(val: string | null | undefined): string {
+  if (!val) return "";
+  let cleaned = val.trim();
+  while (/^promoted\s+to\s+/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^promoted\s+to\s+/i, "").trim();
+  }
+  return cleaned;
+}
+
+/**
+ * Resolves the dynamic promotion/result footer label and value for all 4 Report Cards.
+ */
+export function formatReportCardResultBanner(
+  resultStatus?: string | null,
+  promotedToClass?: string | null,
+  currentClass?: string | null
+): { label: string; value: string; tone: "promoted" | "detained" | "passed_out" | "enrolled" } {
+  const statusUpper = (resultStatus || "").trim().toUpperCase();
+  const cleanTarget = stripPromotedPrefix(promotedToClass);
+
+  if (statusUpper === "DETAINED" || statusUpper.includes("DETAIN") || statusUpper.includes("REPEAT") || statusUpper.includes("FAIL")) {
+    const repeatCls = cleanTarget || currentClass || "";
+    return {
+      label: "Annual Result Status :-",
+      value: repeatCls ? `Detained / To Repeat ${repeatCls}` : "Detained / To Repeat Same Class",
+      tone: "detained",
+    };
+  }
+
+  if (statusUpper === "PASSED_OUT" || statusUpper === "PASSED OUT" || statusUpper.includes("GRADUAT")) {
+    return {
+      label: "Annual Result Status :-",
+      value: "Passed Out (Graduated)",
+      tone: "passed_out",
+    };
+  }
+
+  if (statusUpper === "ENROLLED" || (!statusUpper && !cleanTarget)) {
+    return {
+      label: "Passed & Promoted to Class :-",
+      value: "",
+      tone: "enrolled",
+    };
+  }
+
+  if (statusUpper === "PROMOTED" || statusUpper.startsWith("PROMOTED")) {
+    const targetFromLegacy = statusUpper.startsWith("PROMOTED TO ")
+      ? stripPromotedPrefix(resultStatus)
+      : "";
+    return {
+      label: "Passed & Promoted to Class :-",
+      value: cleanTarget || targetFromLegacy || getNextClassInHierarchy(currentClass || "") || "",
+      tone: "promoted",
+    };
+  }
+
+  // Fallback for custom result strings
+  return {
+    label: "Passed & Promoted to Class :-",
+    value: cleanTarget || stripPromotedPrefix(resultStatus) || "",
+    tone: "promoted",
+  };
+}
+
+/**
+ * Returns the Roman numeral header for Senior Wing report cards (Class 9..12 -> "CLASS - IX".."CLASS - XII").
+ */
+export function getSeniorClassHeaderLabel(className: string | null | undefined): string {
+  const idx = resolveClassIndex(className || "");
+  if (idx >= 11 && idx <= 14) {
+    // idx 11 = Class 9 (9 = idx - 2)
+    return `CLASS - ${toRoman(idx - 2)}`;
+  }
+  const clean = (className || "").trim().toUpperCase();
+  if (clean) return clean;
+  return "CLASS - IX";
+}
+
+/**
+ * Evaluates a single marks cell using the strict AB / 0 denominator integrity rule:
+ * - Blank or ML (Medical Leave) -> excluded from denominator (mid-year reports not penalized)
+ * - Explicit numeric (including 0) -> counted in both numerator and denominator
+ * - AB (Absent) -> counted as 0 obtained out of maxMarks in denominator (prevents 100% A1 loophole)
+ */
+export function evaluateMarkForAggregate(
+  value: number | string | null | undefined,
+  grade: string | null | undefined,
+  maxMarks: number
+): { counted: boolean; obtained: number; max: number; isAbsent: boolean } {
+  const safeMax = Number.isFinite(maxMarks) && maxMarks > 0 ? maxMarks : 100;
+
+  if (typeof value === "number" && !isNaN(value)) {
+    return { counted: true, obtained: value, max: safeMax, isAbsent: false };
+  }
+
+  const strVal = value !== null && value !== undefined ? String(value).trim().toUpperCase() : "";
+  const strGrade = grade ? String(grade).trim().toUpperCase() : "";
+
+  if (strVal === "AB" || strVal === "ABSENT" || (!strVal && (strGrade === "AB" || strGrade === "ABSENT"))) {
+    return { counted: true, obtained: 0, max: safeMax, isAbsent: true };
+  }
+
+  if (strVal === "ML" || strVal === "LEAVE" || (!strVal && (strGrade === "ML" || strGrade === "LEAVE"))) {
+    return { counted: false, obtained: 0, max: 0, isAbsent: false };
+  }
+
+  if (strVal !== "") {
+    const parsed = parseFloat(strVal);
+    if (!isNaN(parsed)) {
+      return { counted: true, obtained: parsed, max: safeMax, isAbsent: false };
+    }
+  }
+
+  return { counted: false, obtained: 0, max: 0, isAbsent: false };
 }
 
 /**
@@ -360,12 +603,11 @@ export function normalizeTermKey(examType: string | null | undefined): "term1" |
  * Pre-Primary: Nursery, LKG, UKG -> pre-primary
  * Lower Primary: Class 1, Class 2 -> lower-primary (Grades only on Card)
  * Upper Primary & Junior: Class 3 to Class 8 -> mid-levels (Numeric marks & grand totals)
- * Secondary: Class 9 to Class 12 -> class-ix (Numeric marks & grand totals)
+ * Secondary & Senior Secondary: Class 9 to Class 12 -> class-ix (Numeric marks & grand totals)
  */
 export function getReportCardRouteForClass(className: string): ReportCardRouteInfo {
   const norm = (className || "").toUpperCase().trim();
 
-  // Strict Pre-Primary: each level is independent
   if (PRE_PRIMARY_NURSERY.has(norm) || PRE_PRIMARY_LKG.has(norm) || PRE_PRIMARY_UKG.has(norm)) {
     return {
       route: "pre-primary",
@@ -375,27 +617,24 @@ export function getReportCardRouteForClass(className: string): ReportCardRouteIn
     };
   }
 
-  // Mid-Levels (Class 3 to Class 8 / III–VIII)
   if (MID_LEVELS.has(norm)) {
     return {
       route: "mid-levels",
-      label: "Junior Wing Progress Card (III–VIII)",
-      badge: "Upper Primary & Junior Section",
+      label: "Mid-Levels Progress Card (III–VIII)",
+      badge: "Upper Primary & Junior Wing",
       color: "bg-amber-950/60 text-amber-300 border-amber-800/60 hover:bg-amber-900/60",
     };
   }
 
-  // Secondary (Class 9 to Class 12 / IX–XII)
   if (SECONDARY.has(norm)) {
     return {
       route: "class-ix",
-      label: "Secondary Progress Card (IX–XII)",
+      label: "Senior Wing Progress Card (IX–XII)",
       badge: "Secondary Board Standard",
       color: "bg-indigo-950/60 text-indigo-300 border-indigo-800/60 hover:bg-indigo-900/60",
     };
   }
 
-  // Default: Lower Primary (Class 1 & Class 2 / I–II)
   return {
     route: "lower-primary",
     label: "Lower Primary Holistic Card (I–II)",
@@ -415,8 +654,8 @@ export function getReportCardPathForClass(className: string): {
   const info = getReportCardRouteForClass(className);
   const labelMap: Record<string, string> = {
     "pre-primary": "Pre-Prim",
-    "mid-levels": "Junior Card",
-    "class-ix": "Class IX Card",
+    "mid-levels": "Mid-Levels",
+    "class-ix": "Senior Card",
     "lower-primary": "Primary Card",
   };
   return {
@@ -426,14 +665,7 @@ export function getReportCardPathForClass(className: string): {
   };
 }
 
-/**
- * Checks if a given class name is strictly a pre-primary class.
- * Uses exact matching, not substring.
- */
 export function isPrePrimaryClass(className: string): boolean {
   const norm = (className || "").toUpperCase().trim();
   return PRE_PRIMARY_NURSERY.has(norm) || PRE_PRIMARY_LKG.has(norm) || PRE_PRIMARY_UKG.has(norm);
 }
-
-/** Current active session constant. */
-export const CURRENT_SESSION = "2026-2027";

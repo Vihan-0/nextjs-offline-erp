@@ -19,10 +19,20 @@ import {
 } from "lucide-react";
 import { loginDirector } from "@/actions/auth";
 
+function getSafeRedirectPath(raw: string | null): string {
+  if (!raw) return "/director-dashboard";
+  const trimmed = raw.trim();
+  // Allow only same-origin relative paths starting with a single "/" (block "//", "/\", "http:", etc.)
+  if (/^\/(?!\/|\\)/.test(trimmed)) {
+    return trimmed;
+  }
+  return "/director-dashboard";
+}
+
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectTarget = searchParams.get("redirect") || "/director-dashboard";
+  const redirectTarget = getSafeRedirectPath(searchParams.get("redirect"));
 
   const [pin, setPin] = useState("");
   const [showPin, setShowPin] = useState(false);

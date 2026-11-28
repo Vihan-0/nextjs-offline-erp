@@ -2,32 +2,49 @@
 
 import prisma from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { recordAuditLogAction } from "./audit";
-import { encryptData } from "@/lib/encryption";
-import path from "path";
-import fs from "fs/promises";
+import { recordAuditLogAction, recordDeletedStudentAuditEntry } from "./audit";
+import { verifyDirectorSession } from "./auth";
+import { encryptData, decryptData } from "@/lib/encryption";
+import { moveTempEnclosureToProduction, deleteTempEnclosure } from "@/lib/fileUpload";
 import crypto from "crypto";
 import { parseSessionStartYear } from "@/lib/classHierarchy";
-import { generateTCNumber } from "./tcActions";
+import { formatStudentFullName } from "@/lib/studentName";
+import { getStudentPendingFeeSummary } from "./feeActions";
+import {
+  applyPromotionBatchInsideTx,
+  type ExecuteClassPromotionPayload,
+} from "./promotionActions";
 
 /**
  * Fetches all PENDING edit requests with student details for the Director's approval page.
  */
 export async function getEditRequests(status: string = "PENDING") {
+  const isAuthorized = await verifyDirectorSession();
+  if (!isAuthorized) {
+    return [];
+  }
+
   const requests = await prisma.studentEditRequest.findMany({
     where: { status },
     include: {
       student: {
         include: {
           parents: true,
-          academicSessions: { orderBy: { createdAt: "desc" }, take: 1 },
+          academicSessions: { orderBy: [{ sessionYear: "desc" }, { createdAt: "desc" }], take: 1 },
         },
       },
     },
     orderBy: { createdAt: "desc" },
   });
 
-  return requests;
+  // Decrypt APAAR ID safely for Director side-by-side diff display
+  return requests.map((req) => ({
+    ...req,
+    student: {
+      ...req.student,
+      apaarId: req.student.apaarId ? decryptData(req.student.apaarId) : null,
+    },
+  }));
 }
 
 /**
@@ -49,6 +66,14 @@ export async function getPendingEditRequestCount(): Promise<number> {
  */
 export async function approveEditRequest(requestId: string) {
   try {
+    const isAuthorized = await verifyDirectorSession();
+    if (!isAuthorized) {
+      return {
+        success: false,
+        error: "Unauthorized. Valid Director session required to approve edit requests.",
+      };
+    }
+
     const request = await prisma.studentEditRequest.findUnique({
       where: { id: requestId },
       include: {
@@ -69,28 +94,45 @@ export async function approveEditRequest(requestId: string) {
       return { success: false, error: `Edit request has already been ${request.status.toLowerCase()}.` };
     }
 
-    const proposed = JSON.parse(request.proposedData) as Record<string, unknown>;
-    const attachedFiles: { fieldName: string; tempPath: string }[] = request.attachedFiles
-      ? JSON.parse(request.attachedFiles)
-      : [];
+    let proposed: Record<string, unknown> = {};
+    try {
+      proposed = JSON.parse(request.proposedData || "{}") as Record<string, unknown>;
+    } catch {
+      return { success: false, error: "Edit request payload is corrupted (invalid JSON)." };
+    }
+
+    let attachedFiles: { fieldName: string; tempPath: string }[] = [];
+    if (request.attachedFiles) {
+      try {
+        attachedFiles = JSON.parse(request.attachedFiles) as { fieldName: string; tempPath: string }[];
+      } catch {
+        return { success: false, error: "Attached files metadata is corrupted (invalid JSON)." };
+      }
+    }
 
     const srNumber = request.studentSrNumber;
     const student = request.student;
 
-    // Move files from temp to production
+    // Move files from temp to production (surfaces errors instead of silently dropping files)
     const movedFiles: Record<string, string> = {};
     for (const af of attachedFiles) {
       const moved = await moveFileToProduction(af.tempPath);
-      if (moved) {
-        movedFiles[af.fieldName] = moved;
-      }
+      movedFiles[af.fieldName] = moved;
     }
 
-    // Encrypt Aadhaar & PAN if provided
+    // Encrypt Aadhaar, APAAR & PAN consistently at rest
     const aadharRaw = proposed.aadharNumber as string | null;
     const encryptedAadhar = aadharRaw
       ? encryptData(aadharRaw.replace(/\s/g, ""))
       : undefined;
+
+    const apaarRaw = proposed.apaarId as string | null | undefined;
+    const encryptedApaar =
+      apaarRaw !== undefined
+        ? apaarRaw && String(apaarRaw).trim()
+          ? encryptData(String(apaarRaw).replace(/\s/g, ""))
+          : null
+        : undefined;
 
     const fatherAadharRaw = proposed.fatherAadhar as string | null;
     const encryptedFatherAadhar = fatherAadharRaw
@@ -111,11 +153,12 @@ export async function approveEditRequest(requestId: string) {
     const studentUpdate: Record<string, unknown> = {};
 
     const directFields = [
-      "firstName", "lastName", "gender", "bloodGroup",
+      "firstName", "middleName", "lastName", "gender", "bloodGroup",
       "religion", "category", "nationality",
       "medicalConditions", "allergies",
       "currentAddress", "permanentAddress",
-      "penNumber", "apaarId", "admissionClass", "admissionSession", "currentClass",
+      "penNumber", "admissionClass", "admissionSession", "currentClass",
+      "miscDoc1Title", "miscDoc2Title", "miscDoc3Title", "miscDoc4Title",
     ];
 
     for (const field of directFields) {
@@ -140,11 +183,17 @@ export async function approveEditRequest(requestId: string) {
         studentUpdate.admissionDate = parsedAdm;
       }
     }
-    if (proposed.distanceFromSchool !== undefined && proposed.distanceFromSchool !== null) {
-      studentUpdate.distanceFromSchool = parseFloat(proposed.distanceFromSchool as string);
+    if (proposed.distanceFromSchool !== undefined && proposed.distanceFromSchool !== null && proposed.distanceFromSchool !== "") {
+      const parsedDist = parseFloat(String(proposed.distanceFromSchool));
+      if (!isNaN(parsedDist)) {
+        studentUpdate.distanceFromSchool = parsedDist;
+      }
     }
     if (encryptedAadhar) {
       studentUpdate.aadharNumber = encryptedAadhar;
+    }
+    if (encryptedApaar !== undefined) {
+      studentUpdate.apaarId = encryptedApaar;
     }
     if (proposed.motherIncome !== undefined && proposed.motherIncome !== null) {
       studentUpdate.motherIncome = String(proposed.motherIncome);
@@ -162,15 +211,16 @@ export async function approveEditRequest(requestId: string) {
     if (movedFiles.aadharCardPath) studentUpdate.aadharCardPath = movedFiles.aadharCardPath;
     if (movedFiles.transferCertificatePath) studentUpdate.transferCertificatePath = movedFiles.transferCertificatePath;
     if (movedFiles.parentPanCardPath) studentUpdate.parentPanCardPath = movedFiles.parentPanCardPath;
+    if (movedFiles.miscDoc1Path) studentUpdate.miscDoc1Path = movedFiles.miscDoc1Path;
+    if (movedFiles.miscDoc2Path) studentUpdate.miscDoc2Path = movedFiles.miscDoc2Path;
+    if (movedFiles.miscDoc3Path) studentUpdate.miscDoc3Path = movedFiles.miscDoc3Path;
+    if (movedFiles.miscDoc4Path) studentUpdate.miscDoc4Path = movedFiles.miscDoc4Path;
 
     studentUpdate.recordStatus = "APPROVED";
 
-    if (proposed._editType === "DELETE_STUDENT") {
+    if (request.changeType === "DELETE_STUDENT" || proposed._editType === "DELETE_STUDENT") {
+      // Update request status BEFORE deleting student so cascade-delete does not trigger P2025 rollback
       await prisma.$transaction(async (tx) => {
-        await tx.student.delete({
-          where: { id: student.id },
-        });
-
         await tx.studentEditRequest.update({
           where: { id: requestId },
           data: {
@@ -178,18 +228,19 @@ export async function approveEditRequest(requestId: string) {
             reviewedAt: new Date(),
           },
         });
+
+        await tx.student.delete({
+          where: { id: student.id },
+        });
       });
 
-      await recordAuditLogAction({
-        actionType: "STUDENT_DELETED",
+      // Record permanent deletion audit safely to offline JSONL ledger (Student FK target no longer exists)
+      await recordDeletedStudentAuditEntry({
         studentSrNumber: srNumber,
-        prefix: "DEL",
-        details: {
-          requestId,
-          deletedBy: "Director (Executive Key)",
-          reason: (proposed.reason as string) || "Permanent record removal via edit request",
-          timestamp: new Date().toISOString(),
-        },
+        studentName: formatStudentFullName(student.firstName, student.middleName, student.lastName),
+        deletedBy: "Director (Executive Key)",
+        reason: (proposed.reason as string) || "Permanent record removal via edit request",
+        requestId,
       });
 
       revalidatePath("/directory");
@@ -313,77 +364,207 @@ export async function approveEditRequest(requestId: string) {
       };
     }
 
+    if (request.changeType === "PROMOTE_BATCH" || proposed._editType === "PROMOTE_BATCH") {
+      const batchPayload: ExecuteClassPromotionPayload = {
+        sourceSessionYear: String(proposed.sourceSessionYear || ""),
+        sourceClass: String(proposed.sourceClass || ""),
+        targetSessionYear: String(proposed.targetSessionYear || ""),
+        carryForwardFeeArrears: Boolean(proposed.carryForwardFeeArrears),
+        decisions: Array.isArray(proposed.decisions)
+          ? (proposed.decisions as ExecuteClassPromotionPayload["decisions"])
+          : [],
+      };
+
+      if (!batchPayload.sourceSessionYear || !batchPayload.sourceClass || batchPayload.decisions.length === 0) {
+        return { success: false, error: "Invalid staged PROMOTE_BATCH payload." };
+      }
+
+      const summary = await prisma.$transaction(async (tx) => {
+        const res = await applyPromotionBatchInsideTx(tx, batchPayload);
+        await tx.studentEditRequest.update({
+          where: { id: requestId },
+          data: {
+            status: "APPROVED",
+            reviewedAt: new Date(),
+          },
+        });
+        return res;
+      });
+
+      await recordAuditLogAction({
+        actionType: "PROMOTE_BATCH",
+        studentSrNumber: srNumber,
+        prefix: "PRM",
+        details: {
+          requestId,
+          sourceSessionYear: batchPayload.sourceSessionYear,
+          sourceClass: batchPayload.sourceClass,
+          targetSessionYear: batchPayload.targetSessionYear,
+          carryForwardFeeArrears: batchPayload.carryForwardFeeArrears,
+          promotedCount: summary.promotedCount,
+          detainedCount: summary.detainedCount,
+          passedOutCount: summary.passedOutCount,
+          arrearsCarriedCount: summary.arrearsCarriedCount,
+          scholars: summary.affectedSrNumbers,
+          approvedBy: "Director (Executive Key)",
+          timestamp: new Date().toISOString(),
+        },
+      });
+
+      revalidatePath("/promotions");
+      revalidatePath("/directory");
+      revalidatePath("/registers/data-entry");
+      revalidatePath("/fees");
+      revalidatePath("/tc-register");
+      revalidatePath("/director-dashboard");
+      revalidatePath("/approvals");
+      revalidatePath("/");
+
+      summary.affectedSrNumbers.forEach((sr) => {
+        const enc = encodeURIComponent(sr);
+        revalidatePath(`/students/${enc}`);
+        revalidatePath(`/students/${enc}/sr-back-page`);
+        revalidatePath(`/students/${enc}/report-cards/pre-primary`);
+        revalidatePath(`/students/${enc}/report-cards/lower-primary`);
+        revalidatePath(`/students/${enc}/report-cards/mid-levels`);
+        revalidatePath(`/students/${enc}/report-cards/class-ix`);
+      });
+
+      return {
+        success: true,
+        message: `Promotion batch approved for ${batchPayload.sourceClass}: ${summary.promotedCount} Promoted, ${summary.detainedCount} Detained, ${summary.passedOutCount} Passed Out.`,
+      };
+    }
+
     if (request.changeType === "ISSUE_TC" || proposed._editType === "ISSUE_TC") {
+      // Block duplicate TC issuance if scholar is already frozen or has an active ISSUED TC
+      const activeTC = await prisma.transferCertificateRecord.findFirst({
+        where: { studentSrNumber: srNumber, status: "ISSUED" },
+        select: { tcNumber: true },
+      });
+      if (student.recordStatus === "TC_ISSUED" || activeTC) {
+        return {
+          success: false,
+          error: `Scholar "${srNumber}" already has an active Transfer Certificate${
+            activeTC ? ` (${activeTC.tcNumber})` : ""
+          }.`,
+        };
+      }
+
       const leavingDate = proposed.leavingDate ? new Date(proposed.leavingDate as string) : new Date();
+      if (isNaN(leavingDate.getTime())) {
+        return { success: false, error: "Invalid leaving date in staged TC request." };
+      }
+
       const leavingClass = (proposed.leavingClass as string) || student.currentClass || "Class 1";
       const reasonForLeaving = (proposed.reasonForLeaving as string) || "Parent's Request";
       const conduct = (proposed.conduct as string) || "Good";
-      const promotedTo = (proposed.promotedTo as string) || null;
-      const feeDuesStatus = (proposed.feeDuesStatus as string) || "NIL";
-      const remarks = (proposed.remarks as string) || null;
+      const promotedTo = (proposed.promotedTo as string)?.trim() || null;
+      const remarks = (proposed.remarks as string)?.trim() || null;
+      const issuedBy = (proposed.issuedBy as string)?.trim() || "Principal";
+
+      // Pull live fee dues snapshot at approval time
+      const liveFeeSummary = await getStudentPendingFeeSummary(srNumber);
+      const proposedFeeStatus = (proposed.feeDuesStatus as string)?.trim();
+      const feeDuesStatus = liveFeeSummary.hasPendingDues
+        ? proposedFeeStatus && proposedFeeStatus.toUpperCase() !== "NIL"
+          ? proposedFeeStatus
+          : liveFeeSummary.feeDuesStatusLabel
+        : proposedFeeStatus || "NIL (All Dues Cleared)";
+
+      // Fetch ALL sessions chronologically (earliest first) for accurate admission date & class
+      const allStudentSessions = await prisma.academicSession.findMany({
+        where: { studentSrNumber: srNumber },
+      });
+      const sortedEarliestFirst = [...allStudentSessions].sort((a, b) => {
+        const yA = parseSessionStartYear(a.sessionYear) ?? 0;
+        const yB = parseSessionStartYear(b.sessionYear) ?? 0;
+        if (yA !== yB) return yA - yB;
+        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      });
+      const earliestSession = sortedEarliestFirst[0];
 
       const father = student.parents.find((p) => p.relationType?.toLowerCase() === "father");
       const mother = student.parents.find((p) => p.relationType?.toLowerCase() === "mother");
-      const studentName = `${student.firstName} ${student.lastName}`.trim();
+      const studentName = formatStudentFullName(
+        student.firstName,
+        student.middleName,
+        student.lastName
+      );
       const fatherName = father ? `${father.firstName} ${father.lastName}`.trim() : "—";
       const motherName = mother ? `${mother.firstName} ${mother.lastName}`.trim() : null;
 
-      const admissionDate = student.admissionDate || (student.academicSessions[0] ? new Date(student.academicSessions[0].createdAt) : null);
-      const admissionClass = student.admissionClass || student.academicSessions[0]?.className || null;
+      const admissionDate =
+        student.admissionDate || (earliestSession ? new Date(earliestSession.createdAt) : null);
+      const admissionClass = student.admissionClass || earliestSession?.className || null;
 
       const admYear = admissionDate ? admissionDate.getFullYear() : leavingDate.getFullYear();
       const leavYear = leavingDate.getFullYear();
       const diffYears = Math.max(0, leavYear - admYear);
-      const yearsStudied = (proposed.yearsStudied as string) || `${admYear} – ${leavYear} (${diffYears} ${diffYears === 1 ? "Year" : "Years"})`;
+      const yearsStudied =
+        (proposed.yearsStudied as string) ||
+        `${admYear} – ${leavYear} (${diffYears} ${diffYears === 1 ? "Year" : "Years"})`;
 
-      const tcNumber = (proposed.tcNumber as string) || (await generateTCNumber(leavYear));
-      const traceCode = (proposed.traceCode as string) || `TC-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+      // Only respect explicitly requested customTcNumber (never stale auto-generated count()+1 from legacy requests)
+      const requestedCustomTc = (proposed.customTcNumber as string)?.trim() || undefined;
+      const traceCode = `TC-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 
-      await prisma.$transaction(async (tx) => {
-        const existingTC = await tx.transferCertificateRecord.findUnique({
-          where: { tcNumber },
-        });
+      const issuedTC = await prisma.$transaction(async (tx) => {
+        let finalTcNumber = requestedCustomTc;
 
-        if (existingTC) {
-          await tx.transferCertificateRecord.update({
-            where: { id: existingTC.id },
-            data: {
-              leavingClass,
-              leavingDate,
-              reasonForLeaving,
-              conduct,
-              promotedTo,
-              feeDuesStatus,
-              remarks,
-              status: "ISSUED",
-            },
+        if (finalTcNumber) {
+          const collision = await tx.transferCertificateRecord.findUnique({
+            where: { tcNumber: finalTcNumber },
           });
+          if (collision) {
+            if (collision.studentSrNumber !== srNumber) {
+              throw new Error(
+                `TC Number "${finalTcNumber}" belongs to another scholar (${collision.studentSrNumber}). Cross-student overwrite blocked.`
+              );
+            }
+            throw new Error(
+              `TC Number "${finalTcNumber}" already exists in the archive (status: ${collision.status}).`
+            );
+          }
         } else {
-          await tx.transferCertificateRecord.create({
-            data: {
-              studentSrNumber: srNumber,
-              tcNumber,
-              studentName,
-              fatherName,
-              motherName,
-              admissionClass,
-              leavingClass,
-              admissionDate,
-              leavingDate,
-              yearsStudied,
-              issuedBy: "Director",
-              reasonForLeaving,
-              conduct,
-              promotedTo,
-              feeDuesStatus,
-              remarks,
-              traceCode,
-              status: "ISSUED",
-            },
+          // Atomically generate next sequential TC/<YEAR>/<NNN> from highest existing suffix
+          const prefix = `TC/${leavYear}/`;
+          const existingForYear = await tx.transferCertificateRecord.findMany({
+            where: { tcNumber: { startsWith: prefix } },
+            select: { tcNumber: true },
           });
+          let maxSeq = 0;
+          for (const r of existingForYear) {
+            const num = parseInt(r.tcNumber.slice(prefix.length), 10);
+            if (!isNaN(num) && num > maxSeq) maxSeq = num;
+          }
+          finalTcNumber = `${prefix}${String(maxSeq + 1).padStart(3, "0")}`;
         }
 
-        // Freeze student record permanently
+        const createdTC = await tx.transferCertificateRecord.create({
+          data: {
+            studentSrNumber: srNumber,
+            tcNumber: finalTcNumber,
+            studentName,
+            fatherName,
+            motherName,
+            admissionClass,
+            leavingClass,
+            admissionDate,
+            leavingDate,
+            yearsStudied,
+            issuedBy,
+            reasonForLeaving,
+            conduct,
+            promotedTo,
+            feeDuesStatus,
+            remarks,
+            traceCode,
+            status: "ISSUED",
+          },
+        });
+
+        // Freeze student record
         await tx.student.update({
           where: { srNumber },
           data: { recordStatus: "TC_ISSUED" },
@@ -397,19 +578,29 @@ export async function approveEditRequest(requestId: string) {
             reviewedAt: new Date(),
           },
         });
+
+        return createdTC;
       });
 
+      // Record AuditLog OUTSIDE transaction with IDENTICAL traceCode
       await recordAuditLogAction({
         actionType: "ISSUE_TC",
         studentSrNumber: srNumber,
-        prefix: "TC",
+        traceCode: issuedTC.traceCode,
         details: {
           requestId,
-          tcNumber,
+          tcNumber: issuedTC.tcNumber,
+          studentName,
+          fatherName,
           leavingClass,
           leavingDate: leavingDate.toISOString(),
           promotedTo: promotedTo || "—",
-          feeDuesStatus: feeDuesStatus || "NIL",
+          conduct,
+          reasonForLeaving,
+          feeDuesStatus,
+          pendingFeeAmountAtApproval: liveFeeSummary.totalPendingBalance,
+          issuedBy,
+          traceCode: issuedTC.traceCode,
           status: "TC_ISSUED_FROZEN",
           approvedBy: "Director (Executive Key)",
           timestamp: new Date().toISOString(),
@@ -419,6 +610,7 @@ export async function approveEditRequest(requestId: string) {
       revalidatePath(`/students/${encodeURIComponent(srNumber)}`);
       revalidatePath(`/students/${encodeURIComponent(srNumber)}/transfer-certificate`);
       revalidatePath("/tc-register");
+      revalidatePath("/fees");
       revalidatePath("/directory");
       revalidatePath("/registers/data-entry");
       revalidatePath("/approvals");
@@ -427,7 +619,14 @@ export async function approveEditRequest(requestId: string) {
 
       return {
         success: true,
-        message: `Transfer Certificate ${tcNumber} approved & issued for Scholar "${srNumber}". Student record is now permanently frozen in TC Register.`,
+        message: `Transfer Certificate ${issuedTC.tcNumber} approved & issued for Scholar "${srNumber}". Student record is now frozen in TC Register.`,
+      };
+    }
+
+    if (student.recordStatus === "TC_ISSUED") {
+      return {
+        success: false,
+        error: `Scholar "${srNumber}" is permanently frozen (TC Issued) and cannot have demographic edits approved.`,
       };
     }
 
@@ -446,6 +645,7 @@ export async function approveEditRequest(requestId: string) {
         await tx.parent.update({
           where: { id: father.id },
           data: {
+            relationType: "Father",
             firstName: fatherName ? (fatherName.split(" ")[0] || father.firstName) : father.firstName,
             lastName: fatherName ? (fatherName.split(" ").slice(1).join(" ") || father.lastName) : father.lastName,
             phoneNumber: (proposed.fatherPhone as string) || father.phoneNumber,
@@ -465,7 +665,7 @@ export async function approveEditRequest(requestId: string) {
         await tx.parent.create({
           data: {
             studentSrNumber: srNumber,
-            relationType: "FATHER",
+            relationType: "Father",
             firstName: fatherName.split(" ")[0] || "Father",
             lastName: fatherName.split(" ").slice(1).join(" ") || "",
             phoneNumber: (proposed.fatherPhone as string) || "",
@@ -490,6 +690,7 @@ export async function approveEditRequest(requestId: string) {
         await tx.parent.update({
           where: { id: mother.id },
           data: {
+            relationType: "Mother",
             firstName: motherName ? (motherName.split(" ")[0] || mother.firstName) : mother.firstName,
             lastName: motherName ? (motherName.split(" ").slice(1).join(" ") || mother.lastName) : mother.lastName,
             phoneNumber: (proposed.motherPhone as string) || mother.phoneNumber,
@@ -509,7 +710,7 @@ export async function approveEditRequest(requestId: string) {
         await tx.parent.create({
           data: {
             studentSrNumber: srNumber,
-            relationType: "MOTHER",
+            relationType: "Mother",
             firstName: motherName.split(" ")[0] || "Mother",
             lastName: motherName.split(" ").slice(1).join(" ") || "",
             phoneNumber: (proposed.motherPhone as string) || "",
@@ -560,6 +761,14 @@ export async function approveEditRequest(requestId: string) {
       });
     });
 
+    const approvedFullName = formatStudentFullName(
+      (proposed.firstName as string) || student.firstName,
+      proposed.middleName !== undefined
+        ? (proposed.middleName as string | null)
+        : student.middleName,
+      (proposed.lastName as string) || student.lastName
+    );
+
     // Record audit log
     await recordAuditLogAction({
       actionType: "EDIT_REQUEST_APPROVED",
@@ -568,7 +777,7 @@ export async function approveEditRequest(requestId: string) {
       details: {
         requestId,
         studentSrNumber: srNumber,
-        fullName: `${proposed.firstName || student.firstName} ${proposed.lastName || student.lastName}`,
+        fullName: approvedFullName,
         approvedBy: "Director (Executive Key)",
         timestamp: new Date().toISOString(),
       },
@@ -610,6 +819,14 @@ export async function approveEditRequest(requestId: string) {
  */
 export async function rejectEditRequest(requestId: string, reason?: string) {
   try {
+    const isAuthorized = await verifyDirectorSession();
+    if (!isAuthorized) {
+      return {
+        success: false,
+        error: "Unauthorized. Valid Director session required to reject edit requests.",
+      };
+    }
+
     const request = await prisma.studentEditRequest.findUnique({
       where: { id: requestId },
       include: { student: true },
@@ -629,9 +846,14 @@ export async function rejectEditRequest(requestId: string, reason?: string) {
     } catch {}
 
     // Clean up temp files
-    const attachedFiles: { fieldName: string; tempPath: string }[] = request.attachedFiles
-      ? JSON.parse(request.attachedFiles)
-      : [];
+    let attachedFiles: { fieldName: string; tempPath: string }[] = [];
+    if (request.attachedFiles) {
+      try {
+        attachedFiles = JSON.parse(request.attachedFiles);
+      } catch {
+        attachedFiles = [];
+      }
+    }
 
     for (const af of attachedFiles) {
       await deleteTempFile(af.tempPath);
@@ -648,7 +870,10 @@ export async function rejectEditRequest(requestId: string, reason?: string) {
         },
       });
 
-      if (proposed._editType === "DELETE_STUDENT" && request.student?.recordStatus === "PENDING_DELETION") {
+      if (
+        (request.changeType === "DELETE_STUDENT" || proposed._editType === "DELETE_STUDENT") &&
+        request.student?.recordStatus === "PENDING_DELETION"
+      ) {
         await tx.student.update({
           where: { id: request.student.id },
           data: { recordStatus: "APPROVED" },
@@ -664,13 +889,19 @@ export async function rejectEditRequest(requestId: string, reason?: string) {
       details: {
         requestId,
         studentSrNumber: request.studentSrNumber,
-        fullName: `${request.student.firstName} ${request.student.lastName}`,
+        fullName: formatStudentFullName(
+          request.student.firstName,
+          request.student.middleName,
+          request.student.lastName
+        ),
         rejectedBy: "Director (Executive Key)",
         reason: reason || "No reason provided",
         timestamp: new Date().toISOString(),
       },
     });
 
+    revalidatePath(`/students/${encodeURIComponent(request.studentSrNumber)}`);
+    revalidatePath("/tc-register");
     revalidatePath("/director-dashboard");
     revalidatePath("/approvals");
     revalidatePath("/directory");
@@ -694,29 +925,11 @@ export async function rejectEditRequest(requestId: string, reason?: string) {
 // ========================================================
 
 /** Move a file from storage/enclosures/temp/ to storage/enclosures/ (production). */
-async function moveFileToProduction(tempFilename: string): Promise<string | null> {
-  try {
-    const tempDir = path.join(process.cwd(), "storage", "enclosures", "temp");
-    const prodDir = path.join(process.cwd(), "storage", "enclosures");
-    const srcPath = path.join(tempDir, tempFilename);
-    const destPath = path.join(prodDir, tempFilename);
-
-    await fs.rename(srcPath, destPath);
-    return tempFilename;
-  } catch (err) {
-    console.error(`Error moving temp file ${tempFilename} to production:`, err);
-    return null;
-  }
+async function moveFileToProduction(tempFilename: string): Promise<string> {
+  return moveTempEnclosureToProduction(tempFilename);
 }
 
 /** Delete a temp file from storage/enclosures/temp/. */
 async function deleteTempFile(tempFilename: string): Promise<void> {
-  try {
-    const tempDir = path.join(process.cwd(), "storage", "enclosures", "temp");
-    const filePath = path.join(tempDir, tempFilename);
-    await fs.unlink(filePath);
-  } catch (err) {
-    // File may not exist — that's okay
-    console.warn(`Could not delete temp file ${tempFilename}:`, err);
-  }
+  return deleteTempEnclosure(tempFilename);
 }

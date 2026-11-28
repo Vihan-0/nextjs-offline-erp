@@ -3,7 +3,8 @@
 import prisma from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { verifyDirectorSession } from "./auth";
-import { recordAuditLogAction } from "./audit";
+import { recordAuditLogAction, recordDeletedStudentAuditEntry } from "./audit";
+import { formatStudentFullName } from "@/lib/studentName";
 
 export type ApprovalActionResult = {
   success: boolean;
@@ -44,11 +45,32 @@ export async function approveStudents(srNumbers: string[]): Promise<ApprovalActi
       };
     }
 
+    // Only approve records genuinely awaiting admission/update clearance — NEVER overwrite TC_ISSUED or PENDING_DELETION
+    const eligibleStudents = await prisma.student.findMany({
+      where: {
+        srNumber: { in: cleanSrNumbers },
+        recordStatus: { in: ["PENDING", "PENDING_UPDATE"] },
+      },
+      select: { srNumber: true },
+    });
+
+    if (eligibleStudents.length === 0) {
+      return {
+        success: false,
+        error: "No eligible pending student records found (TC-issued or frozen records cannot be re-approved).",
+      };
+    }
+
+    const eligibleSrs = eligibleStudents.map((s) => s.srNumber);
+
     const result = await prisma.$transaction(async (tx) => {
       return await tx.student.updateMany({
         where: {
           srNumber: {
-            in: cleanSrNumbers,
+            in: eligibleSrs,
+          },
+          recordStatus: {
+            in: ["PENDING", "PENDING_UPDATE"],
           },
         },
         data: {
@@ -57,8 +79,8 @@ export async function approveStudents(srNumbers: string[]): Promise<ApprovalActi
       });
     });
 
-    // Record audit entries for approved scholars
-    for (const sr of cleanSrNumbers) {
+    // Record audit entries for approved scholars (outside transaction)
+    for (const sr of eligibleSrs) {
       await recordAuditLogAction({
         actionType: "DIRECTOR_APPROVAL",
         studentSrNumber: sr,
@@ -71,6 +93,7 @@ export async function approveStudents(srNumbers: string[]): Promise<ApprovalActi
     }
 
     revalidatePath("/director-dashboard");
+    revalidatePath("/approvals");
     revalidatePath("/directory");
     revalidatePath("/");
     revalidatePath("/registers/data-entry");
@@ -122,6 +145,22 @@ export async function rejectStudent(
     }
 
     const cleanSr = srNumber.trim().toUpperCase();
+
+    const existing = await prisma.student.findUnique({
+      where: { srNumber: cleanSr },
+      select: { recordStatus: true },
+    });
+
+    if (!existing) {
+      return { success: false, error: `Scholar record (${cleanSr}) not found.` };
+    }
+
+    if (existing.recordStatus === "TC_ISSUED") {
+      return {
+        success: false,
+        error: `Scholar record (${cleanSr}) is permanently frozen (TC Issued) and cannot be rejected.`,
+      };
+    }
 
     await prisma.student.update({
       where: {
@@ -195,19 +234,33 @@ export async function approveStudentDeletion(srNumber: string): Promise<Approval
       return { success: false, error: `Student with S.R. Number "${cleanSr}" not found.` };
     }
 
-    // Cascade delete student
+    // Cascade delete student (cascades AcademicSessions, Parents, Marks, EditRequests, AuditLogs)
     await prisma.student.delete({
       where: { id: existing.id },
     });
 
+    const existingFullName = formatStudentFullName(
+      existing.firstName,
+      existing.middleName,
+      existing.lastName
+    );
+
+    await recordDeletedStudentAuditEntry({
+      studentSrNumber: cleanSr,
+      studentName: existingFullName,
+      deletedBy: "Director (Executive Key)",
+      reason: "Approved pending deletion request from Director Dashboard",
+    });
+
     revalidatePath("/director-dashboard");
+    revalidatePath("/approvals");
     revalidatePath("/directory");
     revalidatePath("/");
     revalidatePath("/registers/data-entry");
 
     return {
       success: true,
-      message: `Director authorization granted: Scholar "${cleanSr}" (${existing.firstName} ${existing.lastName}) has been permanently deleted from the database.`,
+      message: `Director authorization granted: Scholar "${cleanSr}" (${existingFullName}) has been permanently deleted from the database.`,
     };
   } catch (error: unknown) {
     console.error(`Deletion approval error for ${srNumber}:`, error);
@@ -238,9 +291,43 @@ export async function rejectStudentDeletion(srNumber: string): Promise<ApprovalA
 
     const cleanSr = srNumber.trim().toUpperCase();
 
-    await prisma.student.update({
-      where: { srNumber: cleanSr },
-      data: { recordStatus: "APPROVED" },
+    // Atomically restore student status AND sync rejection to any matching PENDING DELETE_STUDENT edit requests
+    await prisma.$transaction(async (tx) => {
+      await tx.student.update({
+        where: { srNumber: cleanSr },
+        data: { recordStatus: "APPROVED" },
+      });
+
+      const pendingDeleteRequests = await tx.studentEditRequest.findMany({
+        where: {
+          studentSrNumber: cleanSr,
+          status: "PENDING",
+        },
+        select: { id: true, changeType: true, proposedData: true },
+      });
+
+      const deleteRequestIds = pendingDeleteRequests
+        .filter((req) => {
+          if (req.changeType === "DELETE_STUDENT") return true;
+          try {
+            const parsed = JSON.parse(req.proposedData || "{}") as { _editType?: string };
+            return parsed._editType === "DELETE_STUDENT";
+          } catch {
+            return false;
+          }
+        })
+        .map((r) => r.id);
+
+      if (deleteRequestIds.length > 0) {
+        await tx.studentEditRequest.updateMany({
+          where: { id: { in: deleteRequestIds } },
+          data: {
+            status: "REJECTED",
+            rejectionReason: "Deletion request rejected from Director's Governance Dashboard",
+            reviewedAt: new Date(),
+          },
+        });
+      }
     });
 
     await recordAuditLogAction({
@@ -254,6 +341,7 @@ export async function rejectStudentDeletion(srNumber: string): Promise<ApprovalA
     });
 
     revalidatePath("/director-dashboard");
+    revalidatePath("/approvals");
     revalidatePath("/directory");
     revalidatePath("/");
     revalidatePath("/registers/data-entry");

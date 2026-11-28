@@ -2,8 +2,18 @@ import prisma from '@/lib/prisma';
 import Link from 'next/link';
 import { StudentTable, StudentDirectoryItem } from './student-table';
 import { parseSessionStartYear } from '@/lib/classHierarchy';
+import { formatStudentFullName } from '@/lib/studentName';
 
-export default async function DirectoryPage() {
+export const dynamic = "force-dynamic";
+
+interface DirectoryPageProps {
+  searchParams: Promise<{ search?: string }>;
+}
+
+export default async function DirectoryPage({ searchParams }: DirectoryPageProps) {
+  const resolvedSearchParams = await searchParams;
+  const initialSearch = typeof resolvedSearchParams?.search === "string" ? resolvedSearchParams.search : "";
+
   // Fetch all enrolled active students (excluding students whose TC has been issued)
   const studentsRaw = await prisma.student.findMany({
     where: {
@@ -36,7 +46,10 @@ export default async function DirectoryPage() {
     return {
       id: s.id,
       srNumber: s.srNumber,
-      fullName: `${s.firstName} ${s.lastName}`.trim(),
+      firstName: s.firstName,
+      middleName: s.middleName,
+      lastName: s.lastName,
+      fullName: formatStudentFullName(s.firstName, s.middleName, s.lastName),
       currentClass: s.currentClass || (currentSession ? currentSession.className : (s.admissionClass || 'N/A')),
       fathersName: father ? `${father.firstName} ${father.lastName}`.trim() : 'N/A',
       contactNumber: father?.phoneNumber || 'N/A',
@@ -87,7 +100,7 @@ export default async function DirectoryPage() {
           </div>
         </div>
 
-        <StudentTable students={students} />
+        <StudentTable students={students} initialSearch={initialSearch} />
       </div>
     </div>
   );

@@ -42,7 +42,10 @@ interface BlankAdmissionFormProps {
 
 export function BlankAdmissionForm({ student }: BlankAdmissionFormProps) {
   const isFilled = Boolean(student);
-  const nameChars = (student?.studentName || "").toUpperCase().slice(0, 26).split("");
+  const fullUpperName = (student?.studentName || "").trim().toUpperCase();
+  const boxCount = 26;
+  const row1Chars = fullUpperName.slice(0, boxCount).split("");
+  const row2Chars = fullUpperName.length > boxCount ? fullUpperName.slice(boxCount, boxCount * 2).split("") : [];
 
   return (
     <div className="w-[210mm] min-h-[297mm] mx-auto bg-white text-stone-900 p-8 font-serif text-[11px] leading-tight space-y-3 print:p-5 print:m-0 print:w-full print:shadow-none shadow-xl border border-stone-300">
@@ -127,19 +130,33 @@ export function BlankAdmissionForm({ student }: BlankAdmissionFormProps) {
           <div>
             <span className="font-bold">Student's Full Name:</span>
             {isFilled && student?.studentName ? (
-              <div className="mt-1 flex gap-1 font-mono text-center">
-                {Array.from({ length: 26 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="w-5 h-5 border border-stone-400 bg-stone-50/50 flex items-center justify-center text-[10px] font-bold text-stone-900"
-                  >
-                    {nameChars[i] || ""}
+              <div className="mt-1 space-y-1 font-mono text-center">
+                <div className="flex gap-1">
+                  {Array.from({ length: boxCount }).map((_, i) => (
+                    <div
+                      key={i}
+                      className="w-5 h-5 border border-stone-400 bg-stone-50/50 flex items-center justify-center text-[10px] font-bold text-stone-900"
+                    >
+                      {row1Chars[i] || ""}
+                    </div>
+                  ))}
+                </div>
+                {row2Chars.length > 0 && (
+                  <div className="flex gap-1">
+                    {Array.from({ length: boxCount }).map((_, i) => (
+                      <div
+                        key={`r2-${i}`}
+                        className="w-5 h-5 border border-stone-400 bg-stone-50/50 flex items-center justify-center text-[10px] font-bold text-stone-900"
+                      >
+                        {row2Chars[i] || ""}
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
             ) : (
               <div className="mt-1 flex gap-1 font-mono text-center">
-                {Array.from({ length: 26 }).map((_, i) => (
+                {Array.from({ length: boxCount }).map((_, i) => (
                   <div
                     key={i}
                     className="w-5 h-5 border border-stone-400 bg-stone-50/50 flex items-center justify-center text-[10px]"

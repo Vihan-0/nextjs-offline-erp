@@ -16,6 +16,7 @@ model Student {
 
   // Demographics
   firstName          String
+  middleName         String?
   lastName           String
   dateOfBirth        DateTime
   gender             String
@@ -49,6 +50,16 @@ model Student {
   transferCertificatePath String?
   parentPanCardPath       String?
 
+  // Miscellaneous Documents (Up to 4 Optional Uploadable Slots)
+  miscDoc1Title String?
+  miscDoc1Path  String?
+  miscDoc2Title String?
+  miscDoc2Path  String?
+  miscDoc3Title String?
+  miscDoc3Path  String?
+  miscDoc4Title String?
+  miscDoc4Path  String?
+
   // Medical
   medicalConditions String?
   allergies         String?
@@ -66,8 +77,22 @@ model Student {
   printAudits      PrintAudit[]
   auditLogs        AuditLog[]
   tcRecords        TransferCertificateRecord[]
-  feeProfile       StudentFeeProfile?
+  feeProfiles      StudentFeeProfile[]
   editRequests     StudentEditRequest[]
+}
+
+// ========================================================
+// SCHOOL GLOBAL SETTINGS SINGLETON
+// ========================================================
+
+model SchoolSettings {
+  id                    Int      @id @default(1)
+  activeSessionYear     String   @default("2026-2027")
+  feeDueDayOfMonth      Int      @default(10)
+  feeDueFollowingMonth  Boolean  @default(false)
+  defaultLateFinePerDay Float    @default(0)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
 }
 
 model Parent {
@@ -117,9 +142,13 @@ model AcademicSession {
   totalMeetingsPresent Int?
   totalMeetings        Int?
 
-  // Status
-  resultStatus String? // Promoted, Detained, etc.
-  rank         Int? // Auto-assigned by scoring engine if criteria met
+  // Status & Progress Metadata
+  resultStatus         String? // ENROLLED, PROMOTED, DETAINED, PASSED_OUT, TC_ISSUED
+  promotedToClass      String?
+  rank                 Int? // Auto-assigned by scoring engine if criteria met
+  teacherRemark        String?
+  attendanceHalfYearly String?
+  attendanceAnnual     String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -127,6 +156,8 @@ model AcademicSession {
   // Relations
   marks      Mark[]
   softSkills SoftSkill[]
+
+  @@unique([studentSrNumber, sessionYear])
 }
 
 // Handles accumulative standard marks (Oral/Written, Unit Tests, Half-Yearly, Annual)
@@ -224,9 +255,12 @@ model TransferCertificateRecord {
   receivedDate           DateTime?
   receiptSignatureStatus String    @default("PENDING_COLLECTION") // "SIGNED", "PENDING_COLLECTION"
 
-  status    String  @default("ISSUED") // "ISSUED", "CANCELLED"
-  remarks   String?
-  traceCode String  @unique
+  status         String    @default("ISSUED") // "ISSUED", "CANCELLED"
+  remarks        String?
+  scannedDocPath String?
+  cancelledAt    DateTime?
+  cancelReason   String?
+  traceCode      String    @unique
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -238,7 +272,7 @@ model TransferCertificateRecord {
 
 model StudentFeeProfile {
   id              String  @id @default(uuid())
-  studentSrNumber String  @unique
+  studentSrNumber String
   student         Student @relation(fields: [studentSrNumber], references: [srNumber], onDelete: Cascade, onUpdate: Cascade)
 
   sessionYear    String @default("2026-2027")
@@ -253,6 +287,7 @@ model StudentFeeProfile {
   concessionReason     String?
 
   netMonthlyFee       Float // Effective fee after concession
+  openingArrears      Float @default(0) // Carried forward arrears from prior session(s)
   lateFeeRatePerMonth Float @default(100) // ₹100 per overdue month
 
   feeRemarks String? // Dedicated fee remarks / billing commitments
@@ -261,6 +296,8 @@ model StudentFeeProfile {
   updatedAt DateTime @updatedAt
 
   payments FeePayment[]
+
+  @@unique([studentSrNumber, sessionYear])
 }
 
 model FeePayment {
@@ -285,8 +322,12 @@ model FeePayment {
   paymentDate          DateTime @default(now())
   dueDate              DateTime // Expected due date for the month; used for overdue calculation
 
-  status  String  @default("PAID") // "PAID", "PENDING_CLEARANCE", "BOUNCED"
-  remarks String?
+  status             String    @default("PAID") // "PAID", "PENDING_CLEARANCE", "BOUNCED", "VOIDED"
+  remarks            String?
+  voidedAt           DateTime?
+  voidReason         String?
+  voidedBy           String?
+  concessionSnapshot String? // Immutable JSON/text snapshot of concession active at time of payment
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

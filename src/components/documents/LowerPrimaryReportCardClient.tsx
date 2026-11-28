@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useReactToPrint } from "react-to-print";
 import Link from "next/link";
 import {
@@ -9,14 +10,7 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
-  User,
-  Share2,
-  Check,
-  Building2,
   Sparkles,
-  FileCheck2,
-  Calendar,
-  GraduationCap,
   Sliders,
   ChevronDown,
   ChevronUp,
@@ -31,8 +25,14 @@ import {
   type LowerPrimaryReportCardData,
   LOWER_PRIMARY_ACADEMIC_SUBJECTS,
   LOWER_PRIMARY_DEVELOPMENTAL,
+  getLowerPrimaryAcademicKey,
 } from "./LowerPrimaryReportCard";
 import { saveReportCardOverrideAction } from "@/actions/saveAccumulativeMarks";
+import {
+  getLowerPrimaryDualLabels,
+  parseDualValue,
+  formatDualValue,
+} from "@/lib/dualGrade";
 
 interface LowerPrimaryReportCardClientProps {
   student: LowerPrimaryReportCardData;
@@ -41,16 +41,19 @@ interface LowerPrimaryReportCardClientProps {
 export function LowerPrimaryReportCardClient({
   student: initialStudent,
 }: LowerPrimaryReportCardClientProps) {
+  const router = useRouter();
   const [studentData, setStudentData] = useState<LowerPrimaryReportCardData>(initialStudent);
   const [scale, setScale] = useState<number>(0.95);
-  const [copied, setCopied] = useState(false);
 
-  // Auto-open editor if any assessment grade is missing
   const hasMissingGrades = React.useMemo(() => {
     if (!initialStudent.assessments) return true;
     const allKeys: string[] = [];
-    LOWER_PRIMARY_ACADEMIC_SUBJECTS.left.forEach((s) => s.components.forEach((c) => allKeys.push(`${s.subject} - ${c}`)));
-    LOWER_PRIMARY_ACADEMIC_SUBJECTS.right.forEach((s) => s.components.forEach((c) => allKeys.push(`${s.subject} - ${c}`)));
+    LOWER_PRIMARY_ACADEMIC_SUBJECTS.left.forEach((s) =>
+      s.components.forEach((c) => allKeys.push(getLowerPrimaryAcademicKey(s.subject, c)))
+    );
+    LOWER_PRIMARY_ACADEMIC_SUBJECTS.right.forEach((s) =>
+      s.components.forEach((c) => allKeys.push(getLowerPrimaryAcademicKey(s.subject, c)))
+    );
     return allKeys.some((key) => {
       const g = initialStudent.assessments?.[key];
       return !g || (!g.term1 && !g.term2 && !g.term3 && !g.term4);
@@ -58,13 +61,11 @@ export function LowerPrimaryReportCardClient({
   }, [initialStudent]);
   const [isEditorOpen, setIsEditorOpen] = useState(hasMissingGrades);
 
-  // Persistence & Maker-Checker State
   const [isSaving, setIsSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<{ success: boolean; message: string } | null>(null);
 
   const printRef = useRef<HTMLDivElement>(null);
 
-  // A4 Portrait Print Handler
   const handlePrint = useReactToPrint({
     contentRef: printRef,
     documentTitle: `Lower_Primary_Report_Card_${studentData.srNumber}_${studentData.studentName.replace(/\s+/g, "_")}`,
@@ -93,18 +94,6 @@ export function LowerPrimaryReportCardClient({
     `,
   });
 
-  const handleCopy = async () => {
-    const text = `Lower Primary Progress Report: ${studentData.studentName} (S.R. No: ${studentData.srNumber}, Class: ${studentData.classAndSection}, DoB: ${studentData.dateOfBirth})`;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Fallback
-    }
-  };
-
-  // Grade update helpers
   const handleGradeChange = (
     key: string,
     term: "term1" | "term2" | "term3" | "term4",
@@ -126,54 +115,80 @@ export function LowerPrimaryReportCardClient({
     });
   };
 
-  const handleBulkFill = (grade: "A+" | "A" | "B" | "C") => {
+  const handleDualGradeChange = (
+    key: string,
+    term: "term1" | "term2" | "term3" | "term4",
+    side: "left" | "right",
+    newPartVal: string
+  ) => {
     setStudentData((prev) => {
-      const updated: Record<string, { term1: string; term2: string; term3: string; term4: string }> = {};
-
-      // Academic left
-      LOWER_PRIMARY_ACADEMIC_SUBJECTS.left.forEach((subj) => {
-        subj.components.forEach((comp) => {
-          updated[`${subj.subject} - ${comp}`] = {
-            term1: grade,
-            term2: grade,
-            term3: grade,
-            term4: grade,
-          };
-        });
-      });
-
-      // Academic right
-      LOWER_PRIMARY_ACADEMIC_SUBJECTS.right.forEach((subj) => {
-        subj.components.forEach((comp) => {
-          updated[`${subj.subject} - ${comp}`] = {
-            term1: grade,
-            term2: grade,
-            term3: grade,
-            term4: grade,
-          };
-        });
-      });
-
-      // Developmental
-      LOWER_PRIMARY_DEVELOPMENTAL.forEach((area) => {
-        area.items.forEach((item) => {
-          updated[item] = {
-            term1: grade,
-            term2: grade,
-            term3: grade,
-            term4: grade,
-          };
-        });
-      });
-
+      const current = prev.assessments || {};
+      const row = current[key] || {};
+      const [existingLeft, existingRight] = parseDualValue(row[term]);
+      const nextVal =
+        side === "left"
+          ? formatDualValue(newPartVal, existingRight)
+          : formatDualValue(existingLeft, newPartVal);
       return {
         ...prev,
-        assessments: updated,
+        assessments: {
+          ...current,
+          [key]: {
+            ...row,
+            [term]: nextVal,
+          },
+        },
       };
     });
   };
 
-  // Save changes to database and request Director Maker-Checker Sign-off
+  const handleBulkFill = (grade: "A+" | "A" | "B" | "C" | "") => {
+    setStudentData((prev) => {
+      const updated: Record<string, { term1: string; term2: string; term3: string; term4: string }> = {};
+
+      LOWER_PRIMARY_ACADEMIC_SUBJECTS.left.forEach((subj) => {
+        subj.components.forEach((comp) => {
+          const isDual = Boolean(getLowerPrimaryDualLabels(comp));
+          const val = grade && isDual ? formatDualValue(grade, grade) : grade;
+          updated[getLowerPrimaryAcademicKey(subj.subject, comp)] = {
+            term1: val,
+            term2: val,
+            term3: val,
+            term4: val,
+          };
+        });
+      });
+
+      LOWER_PRIMARY_ACADEMIC_SUBJECTS.right.forEach((subj) => {
+        subj.components.forEach((comp) => {
+          const isDual = Boolean(getLowerPrimaryDualLabels(comp));
+          const val = grade && isDual ? formatDualValue(grade, grade) : grade;
+          updated[getLowerPrimaryAcademicKey(subj.subject, comp)] = {
+            term1: val,
+            term2: val,
+            term3: val,
+            term4: val,
+          };
+        });
+      });
+
+      LOWER_PRIMARY_DEVELOPMENTAL.forEach((area) => {
+        area.items.forEach((item) => {
+          const isDual = Boolean(getLowerPrimaryDualLabels(item));
+          const val = grade && isDual ? formatDualValue(grade, grade) : grade;
+          updated[item] = {
+            term1: val,
+            term2: val,
+            term3: val,
+            term4: val,
+          };
+        });
+      });
+
+      return { ...prev, assessments: updated };
+    });
+  };
+
   const handleSaveToDatabase = async () => {
     setIsSaving(true);
     setSaveStatus(null);
@@ -181,19 +196,21 @@ export function LowerPrimaryReportCardClient({
     try {
       const result = await saveReportCardOverrideAction({
         srNumber: studentData.srNumber,
-        className: studentData.classAndSection.split("-")[0].trim() || "CLASS I",
+        className: studentData.rawClassName || studentData.classAndSection || "Class 1",
         sessionYear: studentData.sessionYear || "2026-2027",
         grades: studentData.assessments,
-        attendanceAnnual: studentData.attendance,
-        teacherRemark: studentData.teacherRemark,
-        passedAndPromotedToClass: studentData.passedAndPromotedToClass,
+        attendanceAnnual: studentData.attendance || "",
+        teacherRemark: studentData.teacherRemark || "",
+        resultStatus: studentData.resultStatus,
+        promotedToClass: studentData.promotedToClass ?? studentData.passedAndPromotedToClass ?? "",
       });
 
       if (result.success) {
         setSaveStatus({
           success: true,
-          message: result.message || "Lower primary report card saved and submitted to Director's clearance queue.",
+          message: result.message || "Lower primary report card saved to database.",
         });
+        router.refresh();
       } else {
         setSaveStatus({
           success: false,
@@ -212,10 +229,8 @@ export function LowerPrimaryReportCardClient({
 
   return (
     <div className="min-h-screen bg-stone-900 text-stone-100 flex flex-col font-sans selection:bg-amber-500 selection:text-white">
-      {/* Top Application Bar */}
       <header className="bg-stone-950/90 backdrop-blur-md border-b border-stone-800 sticky top-0 z-40 px-4 py-3 shadow-md no-print">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          {/* Left Action Area */}
           <div className="flex items-center gap-2 sm:gap-3">
             <Link
               href="/"
@@ -235,7 +250,7 @@ export function LowerPrimaryReportCardClient({
             <div>
               <h1 className="text-sm font-black text-stone-100 flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse" />
-                <span>Lower Primary Report Card (Classes I – III)</span>
+                <span>Lower Primary Report Card (Classes I – II)</span>
               </h1>
               <p className="text-[11px] text-stone-400 font-mono">
                 S.R. No: <strong>{studentData.srNumber}</strong> • {studentData.studentName}
@@ -243,9 +258,7 @@ export function LowerPrimaryReportCardClient({
             </div>
           </div>
 
-          {/* Right Action Area */}
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Live Editor Toggle */}
             <button
               onClick={() => setIsEditorOpen(!isEditorOpen)}
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
@@ -259,12 +272,10 @@ export function LowerPrimaryReportCardClient({
               {isEditorOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
 
-            {/* Save & Submit for Director Sign-Off */}
             <button
               onClick={handleSaveToDatabase}
               disabled={isSaving}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl shadow-md transition-all cursor-pointer disabled:opacity-50 border border-emerald-600"
-              title="Save changes to SQLite & queue for Director Maker-Checker Sign-off"
             >
               {isSaving ? (
                 <>
@@ -274,35 +285,20 @@ export function LowerPrimaryReportCardClient({
               ) : (
                 <>
                   <Save className="w-3.5 h-3.5" />
-                  <span>Save & Submit</span>
+                  <span>Save &amp; Submit</span>
                 </>
               )}
             </button>
 
-            {/* Zoom Controls */}
             <div className="hidden md:flex items-center bg-stone-900 p-0.5 rounded-xl border border-stone-800">
-              <button
-                onClick={() => setScale((s) => Math.max(0.6, s - 0.05))}
-                className="p-1.5 text-stone-400 hover:text-stone-100 rounded hover:bg-stone-800 transition-colors cursor-pointer"
-                title="Zoom Out"
-              >
+              <button onClick={() => setScale((s) => Math.max(0.6, s - 0.05))} className="p-1.5 text-stone-400 hover:text-stone-100 rounded hover:bg-stone-800 transition-colors cursor-pointer" title="Zoom Out">
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="text-xs font-mono px-2 text-stone-300 select-none">
-                {Math.round(scale * 100)}%
-              </span>
-              <button
-                onClick={() => setScale((s) => Math.min(1.3, s + 0.05))}
-                className="p-1.5 text-stone-400 hover:text-stone-100 rounded hover:bg-stone-800 transition-colors cursor-pointer"
-                title="Zoom In"
-              >
+              <span className="text-xs font-mono px-2 text-stone-300 select-none">{Math.round(scale * 100)}%</span>
+              <button onClick={() => setScale((s) => Math.min(1.3, s + 0.05))} className="p-1.5 text-stone-400 hover:text-stone-100 rounded hover:bg-stone-800 transition-colors cursor-pointer" title="Zoom In">
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
-              <button
-                onClick={() => setScale(0.95)}
-                className="p-1.5 text-stone-500 hover:text-stone-300 rounded hover:bg-stone-800 transition-colors border-l border-stone-800 ml-0.5 cursor-pointer"
-                title="Reset Zoom"
-              >
+              <button onClick={() => setScale(0.95)} className="p-1.5 text-stone-500 hover:text-stone-300 rounded hover:bg-stone-800 transition-colors border-l border-stone-800 ml-0.5 cursor-pointer" title="Reset Zoom">
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -318,7 +314,6 @@ export function LowerPrimaryReportCardClient({
         </div>
       </header>
 
-      {/* Governance & Save Feedback Banner */}
       {saveStatus && (
         <div
           className={`max-w-7xl mx-auto w-full mt-4 px-4 py-3 rounded-2xl text-xs font-bold flex items-center justify-between border no-print ${
@@ -335,17 +330,12 @@ export function LowerPrimaryReportCardClient({
             )}
             <span>{saveStatus.message}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setSaveStatus(null)}
-            className="text-stone-400 hover:text-stone-200 font-bold p-1 cursor-pointer"
-          >
+          <button type="button" onClick={() => setSaveStatus(null)} className="text-stone-400 hover:text-stone-200 font-bold p-1 cursor-pointer">
             ✕
           </button>
         </div>
       )}
 
-      {/* Interactive Live Editor Drawer / Panel */}
       {isEditorOpen && (
         <div className="bg-stone-950 border-b border-stone-800 p-5 shadow-xl animate-in slide-in-from-top-2 duration-200 no-print text-stone-100">
           <div className="max-w-7xl mx-auto space-y-4">
@@ -353,91 +343,104 @@ export function LowerPrimaryReportCardClient({
               <div>
                 <h3 className="text-sm font-bold text-blue-300 flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-amber-400" />
-                  Live Grades & Evaluation Editor (Maker-Checker Enabled)
+                  Live Grades &amp; Evaluation Editor (Classes I – II)
                 </h3>
                 <p className="text-xs text-stone-400">
-                  Quickly set grades (A+, A, B, C) and remarks. Changes save to SQLite and queue for Director clearance.
+                  Numeric marks from the Marks Register automatically map to printed Letter Grades (A+, A, B, C). Overrides saved here persist cleanly on reload.
                 </p>
               </div>
 
-              {/* Bulk Fill Helpers */}
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-semibold text-stone-400">Quick Fill All:</span>
-                <button
-                  onClick={() => handleBulkFill("A+")}
-                  className="px-2.5 py-1 bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 text-xs font-bold rounded-lg border border-emerald-800/60 transition-colors cursor-pointer"
-                >
-                  A+ (Best)
-                </button>
-                <button
-                  onClick={() => handleBulkFill("A")}
-                  className="px-2.5 py-1 bg-blue-950/60 hover:bg-blue-900/60 text-blue-300 text-xs font-bold rounded-lg border border-blue-800/60 transition-colors cursor-pointer"
-                >
-                  A (Very Good)
-                </button>
-                <button
-                  onClick={() => handleBulkFill("B")}
-                  className="px-2.5 py-1 bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 text-xs font-bold rounded-lg border border-amber-800/60 transition-colors cursor-pointer"
-                >
-                  B (Good)
-                </button>
-                <button
-                  onClick={() => handleBulkFill("C")}
-                  className="px-2.5 py-1 bg-rose-950/60 hover:bg-rose-900/60 text-rose-300 text-xs font-bold rounded-lg border border-rose-800/60 transition-colors cursor-pointer"
-                >
-                  C (Needs Attention)
-                </button>
+                <button onClick={() => handleBulkFill("A+")} className="px-2.5 py-1 bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 text-xs font-bold rounded-lg border border-emerald-800/60 transition-colors cursor-pointer">A+ (Best)</button>
+                <button onClick={() => handleBulkFill("A")} className="px-2.5 py-1 bg-blue-950/60 hover:bg-blue-900/60 text-blue-300 text-xs font-bold rounded-lg border border-blue-800/60 transition-colors cursor-pointer">A (Very Good)</button>
+                <button onClick={() => handleBulkFill("B")} className="px-2.5 py-1 bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 text-xs font-bold rounded-lg border border-amber-800/60 transition-colors cursor-pointer">B (Good)</button>
+                <button onClick={() => handleBulkFill("C")} className="px-2.5 py-1 bg-rose-950/60 hover:bg-rose-900/60 text-rose-300 text-xs font-bold rounded-lg border border-rose-800/60 transition-colors cursor-pointer">C (Needs Attention)</button>
+                <button onClick={() => handleBulkFill("")} className="px-2.5 py-1 bg-stone-900 hover:bg-stone-800 text-stone-400 text-xs font-bold rounded-lg border border-stone-700 transition-colors cursor-pointer">Clear</button>
               </div>
             </div>
 
-            {/* Comprehensive Subject & Developmental Grade Tweaker */}
             <div className="border border-stone-800 rounded-2xl bg-stone-900/60 p-4 space-y-4">
-              {/* 1. Academic Subjects */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-stone-800 pb-2">
-                  <h4 className="font-bold text-blue-300 uppercase tracking-wider text-xs flex items-center gap-1.5">
-                    <span>1. Academic Subjects Evaluation</span>
-                  </h4>
+                  <h4 className="font-bold text-blue-300 uppercase tracking-wider text-xs">1. Academic Subjects Evaluation</h4>
                   <span className="text-[11px] text-stone-400 font-mono">Terms: I • II • III • IV</span>
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {/* Left Column: English, Hindi, Mathematics */}
                   <div className="space-y-2 bg-stone-950/80 p-3 rounded-xl border border-stone-800/80">
                     <div className="text-[11px] font-bold text-stone-400 flex justify-between px-1">
                       <span>SUBJECT / COMPONENT</span>
-                      <div className="grid grid-cols-4 gap-1.5 w-48 text-center font-mono">
-                        <span>T1</span>
-                        <span>T2</span>
-                        <span>T3</span>
-                        <span>T4</span>
+                      <div className="grid grid-cols-4 gap-1.5 w-72 text-center font-mono">
+                        <span>T1</span><span>T2</span><span>T3</span><span>T4</span>
                       </div>
                     </div>
-
                     <div className="space-y-1.5 divide-y divide-stone-800/40">
                       {LOWER_PRIMARY_ACADEMIC_SUBJECTS.left.map((subj) =>
                         subj.components.map((comp) => {
-                          const key = `${subj.subject} - ${comp}`;
+                          const key = getLowerPrimaryAcademicKey(subj.subject, comp);
                           const g = studentData.assessments?.[key] || {};
+                          const dual = getLowerPrimaryDualLabels(comp);
                           return (
-                            <div key={key} className="flex items-center justify-between pt-1 text-xs">
-                              <span className="font-semibold text-stone-200 truncate pr-2" title={key}>
+                            <div key={key} className="flex items-center justify-between pt-1 text-xs gap-2">
+                              <span className="font-semibold text-stone-200 truncate" title={key}>
                                 <strong className="text-amber-300 font-normal">{subj.subject}:</strong> {comp}
                               </span>
-                              <div className="grid grid-cols-4 gap-1.5 w-48 shrink-0">
-                                {(["term1", "term2", "term3", "term4"] as const).map((term) => (
-                                  <select
-                                    key={term}
-                                    value={g[term] || "A+"}
-                                    onChange={(e) => handleGradeChange(key, term, e.target.value)}
-                                    className="bg-stone-900 border border-stone-700 text-amber-300 font-bold rounded-md px-1 py-0.5 text-center text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
-                                  >
-                                    <option value="A+">A+</option>
-                                    <option value="A">A</option>
-                                    <option value="B">B</option>
-                                    <option value="C">C</option>
-                                  </select>
-                                ))}
+                              <div className="grid grid-cols-4 gap-1.5 w-72 shrink-0">
+                                {(["term1", "term2", "term3", "term4"] as const).map((term, idx) => {
+                                  if (dual) {
+                                    const [leftVal, rightVal] = parseDualValue(g[term]);
+                                    return (
+                                      <div
+                                        key={term}
+                                        className="flex items-center gap-0.5 bg-stone-900/70 border border-stone-800 rounded-md px-0.5 py-0.5"
+                                      >
+                                        <select
+                                          value={leftVal}
+                                          onChange={(e) => handleDualGradeChange(key, term, "left", e.target.value)}
+                                          className="w-1/2 bg-stone-900 text-amber-300 font-bold rounded px-0 py-0.5 text-center text-[10px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                          title={`${subj.subject} ${dual.left} — Term ${idx + 1}`}
+                                          aria-label={`${subj.subject} ${dual.left} Term ${idx + 1}`}
+                                        >
+                                          <option value="">—</option>
+                                          <option value="A+">A+</option>
+                                          <option value="A">A</option>
+                                          <option value="B">B</option>
+                                          <option value="C">C</option>
+                                        </select>
+                                        <span className="text-stone-500 font-bold text-[10px] select-none">/</span>
+                                        <select
+                                          value={rightVal}
+                                          onChange={(e) => handleDualGradeChange(key, term, "right", e.target.value)}
+                                          className="w-1/2 bg-stone-900 text-amber-300 font-bold rounded px-0 py-0.5 text-center text-[10px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                          title={`${subj.subject} ${dual.right} — Term ${idx + 1}`}
+                                          aria-label={`${subj.subject} ${dual.right} Term ${idx + 1}`}
+                                        >
+                                          <option value="">—</option>
+                                          <option value="A+">A+</option>
+                                          <option value="A">A</option>
+                                          <option value="B">B</option>
+                                          <option value="C">C</option>
+                                        </select>
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <select
+                                      key={term}
+                                      value={g[term] || ""}
+                                      onChange={(e) => handleGradeChange(key, term, e.target.value)}
+                                      className="bg-stone-900 border border-stone-700 text-amber-300 font-bold rounded-md px-1 py-0.5 text-center text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                      title={`${subj.subject} ${comp} — Term ${idx + 1}`}
+                                    >
+                                      <option value="">—</option>
+                                      <option value="A+">A+</option>
+                                      <option value="A">A</option>
+                                      <option value="B">B</option>
+                                      <option value="C">C</option>
+                                    </select>
+                                  );
+                                })}
                               </div>
                             </div>
                           );
@@ -446,42 +449,79 @@ export function LowerPrimaryReportCardClient({
                     </div>
                   </div>
 
-                  {/* Right Column: EVS, General Awareness, Computer, Art & Craft, PT/Game */}
                   <div className="space-y-2 bg-stone-950/80 p-3 rounded-xl border border-stone-800/80">
                     <div className="text-[11px] font-bold text-stone-400 flex justify-between px-1">
                       <span>SUBJECT / COMPONENT</span>
-                      <div className="grid grid-cols-4 gap-1.5 w-48 text-center font-mono">
-                        <span>T1</span>
-                        <span>T2</span>
-                        <span>T3</span>
-                        <span>T4</span>
+                      <div className="grid grid-cols-4 gap-1.5 w-72 text-center font-mono">
+                        <span>T1</span><span>T2</span><span>T3</span><span>T4</span>
                       </div>
                     </div>
-
                     <div className="space-y-1.5 divide-y divide-stone-800/40">
                       {LOWER_PRIMARY_ACADEMIC_SUBJECTS.right.map((subj) =>
                         subj.components.map((comp) => {
-                          const key = subj.subject === "PT/Game" ? "PT/Game" : `${subj.subject} - ${comp.replace(/\n/g, " ")}`;
+                          const key = getLowerPrimaryAcademicKey(subj.subject, comp);
                           const g = studentData.assessments?.[key] || {};
+                          const dual = getLowerPrimaryDualLabels(comp);
                           return (
-                            <div key={key} className="flex items-center justify-between pt-1 text-xs">
-                              <span className="font-semibold text-stone-200 truncate pr-2" title={key}>
-                                <strong className="text-amber-300 font-normal">{subj.subject}:</strong> {comp.replace(/\n/g, "/")}
+                            <div key={key} className="flex items-center justify-between pt-1 text-xs gap-2">
+                              <span className="font-semibold text-stone-200 truncate" title={key}>
+                                <strong className="text-amber-300 font-normal">{subj.subject}:</strong> {comp}
                               </span>
-                              <div className="grid grid-cols-4 gap-1.5 w-48 shrink-0">
-                                {(["term1", "term2", "term3", "term4"] as const).map((term) => (
-                                  <select
-                                    key={term}
-                                    value={g[term] || "A+"}
-                                    onChange={(e) => handleGradeChange(key, term, e.target.value)}
-                                    className="bg-stone-900 border border-stone-700 text-amber-300 font-bold rounded-md px-1 py-0.5 text-center text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
-                                  >
-                                    <option value="A+">A+</option>
-                                    <option value="A">A</option>
-                                    <option value="B">B</option>
-                                    <option value="C">C</option>
-                                  </select>
-                                ))}
+                              <div className="grid grid-cols-4 gap-1.5 w-72 shrink-0">
+                                {(["term1", "term2", "term3", "term4"] as const).map((term, idx) => {
+                                  if (dual) {
+                                    const [leftVal, rightVal] = parseDualValue(g[term]);
+                                    return (
+                                      <div
+                                        key={term}
+                                        className="flex items-center gap-0.5 bg-stone-900/70 border border-stone-800 rounded-md px-0.5 py-0.5"
+                                      >
+                                        <select
+                                          value={leftVal}
+                                          onChange={(e) => handleDualGradeChange(key, term, "left", e.target.value)}
+                                          className="w-1/2 bg-stone-900 text-amber-300 font-bold rounded px-0 py-0.5 text-center text-[10px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                          title={`${subj.subject} ${dual.left} — Term ${idx + 1}`}
+                                          aria-label={`${subj.subject} ${dual.left} Term ${idx + 1}`}
+                                        >
+                                          <option value="">—</option>
+                                          <option value="A+">A+</option>
+                                          <option value="A">A</option>
+                                          <option value="B">B</option>
+                                          <option value="C">C</option>
+                                        </select>
+                                        <span className="text-stone-500 font-bold text-[10px] select-none">/</span>
+                                        <select
+                                          value={rightVal}
+                                          onChange={(e) => handleDualGradeChange(key, term, "right", e.target.value)}
+                                          className="w-1/2 bg-stone-900 text-amber-300 font-bold rounded px-0 py-0.5 text-center text-[10px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                          title={`${subj.subject} ${dual.right} — Term ${idx + 1}`}
+                                          aria-label={`${subj.subject} ${dual.right} Term ${idx + 1}`}
+                                        >
+                                          <option value="">—</option>
+                                          <option value="A+">A+</option>
+                                          <option value="A">A</option>
+                                          <option value="B">B</option>
+                                          <option value="C">C</option>
+                                        </select>
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <select
+                                      key={term}
+                                      value={g[term] || ""}
+                                      onChange={(e) => handleGradeChange(key, term, e.target.value)}
+                                      className="bg-stone-900 border border-stone-700 text-amber-300 font-bold rounded-md px-1 py-0.5 text-center text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                      title={`${subj.subject} ${comp} — Term ${idx + 1}`}
+                                    >
+                                      <option value="">—</option>
+                                      <option value="A+">A+</option>
+                                      <option value="A">A</option>
+                                      <option value="B">B</option>
+                                      <option value="C">C</option>
+                                    </select>
+                                  );
+                                })}
                               </div>
                             </div>
                           );
@@ -492,45 +532,83 @@ export function LowerPrimaryReportCardClient({
                 </div>
               </div>
 
-              {/* 2. Developmental Domains */}
               <div className="space-y-3 pt-2 border-t border-stone-800">
                 <div className="flex items-center justify-between border-b border-stone-800 pb-2">
-                  <h4 className="font-bold text-amber-300 uppercase tracking-wider text-xs flex items-center gap-1.5">
-                    <span>2. Developmental Domains & Personal Traits</span>
-                  </h4>
+                  <h4 className="font-bold text-amber-300 uppercase tracking-wider text-xs">2. Developmental Domains &amp; Personal Traits</h4>
                   <span className="text-[11px] text-stone-400 font-mono">Terms: I • II • III • IV</span>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                   {LOWER_PRIMARY_DEVELOPMENTAL.map((domain) => (
                     <div key={domain.category} className="bg-stone-950/80 p-3 rounded-xl border border-stone-800/80 space-y-2">
-                      <h5 className="font-bold text-stone-300 text-[11px] border-b border-stone-800/60 pb-1">
-                        {domain.category}
-                      </h5>
+                      <h5 className="font-bold text-stone-300 text-[11px] border-b border-stone-800/60 pb-1">{domain.category}</h5>
                       <div className="space-y-2">
                         {domain.items.map((item) => {
                           const g = studentData.assessments?.[item] || {};
+                          const dual = getLowerPrimaryDualLabels(item);
                           return (
                             <div key={item} className="space-y-1">
-                              <span className="block text-[10.5px] font-medium text-stone-300 truncate" title={item}>
-                                {item}
-                              </span>
-                              <div className="grid grid-cols-4 gap-1">
-                                {(["term1", "term2", "term3", "term4"] as const).map((term, idx) => (
-                                  <select
-                                    key={term}
-                                    value={g[term] || "A+"}
-                                    onChange={(e) => handleGradeChange(item, term, e.target.value)}
-                                    className="bg-stone-900 border border-stone-700 text-stone-200 font-bold rounded px-0.5 py-0.5 text-center text-[10px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
-                                    title={`Term ${idx + 1}`}
-                                  >
-                                    <option value="A+">A+</option>
-                                    <option value="A">A</option>
-                                    <option value="B">B</option>
-                                    <option value="C">C</option>
-                                  </select>
-                                ))}
-                              </div>
+                              <span className="block text-[10.5px] font-medium text-stone-300 truncate" title={item}>{item}</span>
+                              {dual ? (
+                                <div className="grid grid-cols-2 gap-1">
+                                  {(["term1", "term2", "term3", "term4"] as const).map((term, idx) => {
+                                    const [leftVal, rightVal] = parseDualValue(g[term]);
+                                    return (
+                                      <div
+                                        key={term}
+                                        className="flex items-center gap-0.5 bg-stone-900/70 border border-stone-800 rounded px-0.5 py-0.5"
+                                      >
+                                        <span className="text-[9px] text-stone-500 font-mono pl-0.5">T{idx + 1}</span>
+                                        <select
+                                          value={leftVal}
+                                          onChange={(e) => handleDualGradeChange(item, term, "left", e.target.value)}
+                                          className="flex-1 bg-stone-900 text-stone-200 font-bold rounded px-0 py-0.5 text-center text-[9.5px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                          title={`${dual.left} — Term ${idx + 1}`}
+                                          aria-label={`${dual.left} Term ${idx + 1}`}
+                                        >
+                                          <option value="">—</option>
+                                          <option value="A+">A+</option>
+                                          <option value="A">A</option>
+                                          <option value="B">B</option>
+                                          <option value="C">C</option>
+                                        </select>
+                                        <span className="text-stone-500 font-bold text-[10px] select-none">/</span>
+                                        <select
+                                          value={rightVal}
+                                          onChange={(e) => handleDualGradeChange(item, term, "right", e.target.value)}
+                                          className="flex-1 bg-stone-900 text-stone-200 font-bold rounded px-0 py-0.5 text-center text-[9.5px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                          title={`${dual.right} — Term ${idx + 1}`}
+                                          aria-label={`${dual.right} Term ${idx + 1}`}
+                                        >
+                                          <option value="">—</option>
+                                          <option value="A+">A+</option>
+                                          <option value="A">A</option>
+                                          <option value="B">B</option>
+                                          <option value="C">C</option>
+                                        </select>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <div className="grid grid-cols-4 gap-1">
+                                  {(["term1", "term2", "term3", "term4"] as const).map((term, idx) => (
+                                    <select
+                                      key={term}
+                                      value={g[term] || ""}
+                                      onChange={(e) => handleGradeChange(item, term, e.target.value)}
+                                      className="bg-stone-900 border border-stone-700 text-stone-200 font-bold rounded px-0.5 py-0.5 text-center text-[10px] focus:ring-1 focus:ring-amber-500 focus:outline-none cursor-pointer"
+                                      title={`Term ${idx + 1}`}
+                                    >
+                                      <option value="">—</option>
+                                      <option value="A+">A+</option>
+                                      <option value="A">A</option>
+                                      <option value="B">B</option>
+                                      <option value="C">C</option>
+                                    </select>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           );
                         })}
@@ -541,16 +619,13 @@ export function LowerPrimaryReportCardClient({
               </div>
             </div>
 
-            {/* Editable Fields Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs pt-1">
               <div>
-                <label className="block font-bold text-stone-300 mb-1">Teacher's Remark</label>
+                <label className="block font-bold text-stone-300 mb-1">Teacher&apos;s Remark</label>
                 <input
                   type="text"
                   value={studentData.teacherRemark || ""}
-                  onChange={(e) =>
-                    setStudentData((prev) => ({ ...prev, teacherRemark: e.target.value }))
-                  }
+                  onChange={(e) => setStudentData((prev) => ({ ...prev, teacherRemark: e.target.value }))}
                   className="w-full bg-stone-900 border border-stone-800 rounded-xl px-2.5 py-1.5 font-medium text-stone-100 focus:ring-1 focus:ring-amber-500 focus:outline-none"
                   placeholder="e.g. CONFIDENT & OUTSTANDING"
                 />
@@ -561,27 +636,40 @@ export function LowerPrimaryReportCardClient({
                 <input
                   type="text"
                   value={studentData.attendance || ""}
-                  onChange={(e) =>
-                    setStudentData((prev) => ({ ...prev, attendance: e.target.value }))
-                  }
+                  onChange={(e) => setStudentData((prev) => ({ ...prev, attendance: e.target.value }))}
                   className="w-full bg-stone-900 border border-stone-800 rounded-xl px-2.5 py-1.5 font-medium text-stone-100 focus:ring-1 focus:ring-amber-500 focus:outline-none"
                   placeholder="e.g. 188 / 198 Days (95%)"
                 />
               </div>
 
               <div>
-                <label className="block font-bold text-stone-300 mb-1">Passed & Promoted To</label>
+                <label className="block font-bold text-stone-300 mb-1">Result Status</label>
+                <select
+                  value={studentData.resultStatus || "ENROLLED"}
+                  onChange={(e) => setStudentData((prev) => ({ ...prev, resultStatus: e.target.value }))}
+                  className="w-full bg-stone-900 border border-stone-800 rounded-xl px-2.5 py-1.5 font-bold text-stone-100 focus:ring-1 focus:ring-amber-500 focus:outline-none"
+                >
+                  <option value="ENROLLED">Enrolled (In Progress)</option>
+                  <option value="PROMOTED">Promoted</option>
+                  <option value="DETAINED">Detained / Repeat</option>
+                  <option value="PASSED_OUT">Passed Out</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-300 mb-1">Promoted To Class</label>
                 <input
                   type="text"
-                  value={studentData.passedAndPromotedToClass || ""}
+                  value={studentData.promotedToClass ?? studentData.passedAndPromotedToClass ?? ""}
                   onChange={(e) =>
                     setStudentData((prev) => ({
                       ...prev,
+                      promotedToClass: e.target.value,
                       passedAndPromotedToClass: e.target.value,
                     }))
                   }
                   className="w-full bg-stone-900 border border-stone-800 rounded-xl px-2.5 py-1.5 font-medium text-stone-100 focus:ring-1 focus:ring-amber-500 focus:outline-none"
-                  placeholder="e.g. CLASS III"
+                  placeholder="e.g. Class 3"
                 />
               </div>
 
@@ -590,14 +678,9 @@ export function LowerPrimaryReportCardClient({
                 <input
                   type="text"
                   value={studentData.schoolReopenOn || ""}
-                  onChange={(e) =>
-                    setStudentData((prev) => ({
-                      ...prev,
-                      schoolReopenOn: e.target.value,
-                    }))
-                  }
+                  onChange={(e) => setStudentData((prev) => ({ ...prev, schoolReopenOn: e.target.value }))}
                   className="w-full bg-stone-900 border border-stone-800 rounded-xl px-2.5 py-1.5 font-medium text-stone-100 focus:ring-1 focus:ring-amber-500 focus:outline-none"
-                  placeholder="e.g. 01.07.2026"
+                  placeholder="e.g. 01.07.2027"
                 />
               </div>
             </div>
@@ -605,9 +688,7 @@ export function LowerPrimaryReportCardClient({
         </div>
       )}
 
-      {/* Main Preview Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col items-center">
-        {/* Printable Viewport Container */}
         <div
           className="transition-transform duration-150 origin-top flex justify-center shadow-2xl rounded-sm"
           style={{ transform: `scale(${scale})` }}

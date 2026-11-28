@@ -59,8 +59,9 @@ export function formatAttendanceRecord(session: SRProgressionSession): string {
 }
 
 export function SRBackPage({ data, className = "" }: SRBackPageProps) {
-  // Ensure we have exactly 13 rows for comprehensive 13-year progression ledger (Nursery to Class 10)
-  const displaySessions: SRProgressionSession[] = Array.from({ length: 13 }).map((_, idx) => {
+  // Dynamic row count: at least 13 rows, expanding cleanly for 14+ years (detained/repeated or Nursery-to-Class-12 scholars)
+  const totalRows = Math.max(13, data.sessions.length);
+  const displaySessions: SRProgressionSession[] = Array.from({ length: totalRows }).map((_, idx) => {
     const yearNumber = idx + 1;
     const existing = data.sessions.find((s) => s.yearNumber === yearNumber);
     if (existing) {
@@ -120,7 +121,7 @@ export function SRBackPage({ data, className = "" }: SRBackPageProps) {
             {/* Document Title Ribbon */}
             <div className="bg-[#0f2e60] text-white py-0.5 px-3 text-center rounded-xs shadow-xs mb-2">
               <h2 className="text-[11px] sm:text-xs font-bold uppercase tracking-widest font-sans">
-                SCHOLAR'S REGISTER — 13-YEAR ACADEMIC PROGRESSION RECORD (S.R. BACK FOLIO)
+                SCHOLAR&apos;S REGISTER — {totalRows}-YEAR ACADEMIC PROGRESSION RECORD (S.R. BACK FOLIO)
               </h2>
             </div>
 
@@ -263,15 +264,22 @@ export function SRBackPage({ data, className = "" }: SRBackPageProps) {
                             <div className="flex items-center justify-between gap-1">
                               <span
                                 className={`font-bold text-[9.5px] uppercase ${
-                                  session.resultStatus?.toLowerCase().includes("promoted") ||
-                                  session.resultStatus?.toLowerCase().includes("pass")
-                                    ? "text-emerald-800"
-                                    : session.resultStatus?.toLowerCase().includes("detain")
+                                  session.resultStatus?.toLowerCase().includes("detain") ||
+                                  session.resultStatus?.toLowerCase().includes("repeat") ||
+                                  session.resultStatus?.toLowerCase().includes("fail")
                                     ? "text-red-700"
-                                    : "text-stone-800"
+                                    : session.resultStatus?.toLowerCase().includes("passed out") ||
+                                      session.resultStatus?.toLowerCase() === "passed_out"
+                                    ? "text-purple-800"
+                                    : session.resultStatus?.toLowerCase().includes("promoted") ||
+                                      session.resultStatus?.toLowerCase().includes("pass")
+                                    ? "text-emerald-800"
+                                    : "text-stone-700"
                                 }`}
                               >
-                                {session.resultStatus || "Promoted"}
+                                {session.resultStatus && session.resultStatus !== "—"
+                                  ? session.resultStatus
+                                  : "Enrolled"}
                               </span>
                               {session.rank ? (
                                 <span className="text-[8.5px] bg-amber-50 text-amber-900 border border-amber-200 px-1 rounded font-bold">
@@ -280,7 +288,7 @@ export function SRBackPage({ data, className = "" }: SRBackPageProps) {
                               ) : null}
                             </div>
                           ) : (
-                            <span className="text-stone-300 select-none">_________________</span>
+                            <span className="text-stone-300 select-none">—</span>
                           )}
                         </td>
 

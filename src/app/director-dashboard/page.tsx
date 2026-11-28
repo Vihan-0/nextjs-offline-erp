@@ -1,5 +1,7 @@
 import React from "react";
 import prisma from "@/lib/prisma";
+import { decryptData } from "@/lib/encryption";
+import { formatStudentFullName } from "@/lib/studentName";
 import {
   DirectorApprovalDashboard,
   PendingStudentItem,
@@ -7,6 +9,8 @@ import {
   AuditLedgerItem,
 } from "./director-approval-dashboard";
 import { Metadata } from "next";
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Director's Approval Dashboard | Town Hall Public High School",
@@ -21,6 +25,8 @@ export default async function DirectorDashboardPage() {
     pendingDeletionsRaw,
     totalApproved,
     totalRejected,
+    tcIssuedCount,
+    pendingEditRequestsCount,
     recentAuditLogsRaw,
   ] = await Promise.all([
     prisma.student.findMany({
@@ -57,12 +63,22 @@ export default async function DirectorDashboardPage() {
       where: {
         recordStatus: "APPROVED",
       },
-    }).catch(() => 0),
+    }),
     prisma.student.count({
       where: {
         recordStatus: "REJECTED",
       },
-    }).catch(() => 0),
+    }),
+    prisma.student.count({
+      where: {
+        recordStatus: "TC_ISSUED",
+      },
+    }),
+    prisma.studentEditRequest.count({
+      where: {
+        status: "PENDING",
+      },
+    }),
     prisma.auditLog.findMany({
       orderBy: { timestamp: "desc" },
       take: 100,
@@ -70,6 +86,7 @@ export default async function DirectorDashboardPage() {
         student: {
           select: {
             firstName: true,
+            middleName: true,
             lastName: true,
             srNumber: true,
           },
@@ -85,7 +102,9 @@ export default async function DirectorDashboardPage() {
     traceCode: log.traceCode,
     details: log.details,
     timestamp: log.timestamp.toISOString(),
-    studentName: log.student ? `${log.student.firstName} ${log.student.lastName}`.trim() : log.studentSrNumber,
+    studentName: log.student
+      ? formatStudentFullName(log.student.firstName, log.student.middleName, log.student.lastName)
+      : log.studentSrNumber,
   }));
 
   // Helper serializer for students
@@ -116,12 +135,26 @@ export default async function DirectorDashboardPage() {
         })
       : "N/A";
 
+    const miscDocs = [
+      { slot: 1, title: student.miscDoc1Title, path: student.miscDoc1Path },
+      { slot: 2, title: student.miscDoc2Title, path: student.miscDoc2Path },
+      { slot: 3, title: student.miscDoc3Title, path: student.miscDoc3Path },
+      { slot: 4, title: student.miscDoc4Title, path: student.miscDoc4Path },
+    ]
+      .filter((m): m is { slot: number; title: string | null; path: string } => Boolean(m.path))
+      .map((m) => ({
+        slot: m.slot,
+        title: m.title?.trim() || `Miscellaneous Document ${m.slot}`,
+        path: m.path,
+      }));
+
     return {
       id: student.id,
       srNumber: student.srNumber,
       firstName: student.firstName,
+      middleName: student.middleName,
       lastName: student.lastName,
-      fullName: `${student.firstName} ${student.lastName}`.trim(),
+      fullName: formatStudentFullName(student.firstName, student.middleName, student.lastName),
       dateOfBirth: dobFormatted,
       gender: student.gender,
       bloodGroup: student.bloodGroup,
@@ -136,10 +169,11 @@ export default async function DirectorDashboardPage() {
       fatherPhotoPath: father?.fatherPhotoPath || father?.parentPhotoPath || null,
       motherPhotoPath: mother?.motherPhotoPath || mother?.parentPhotoPath || null,
       parentPhotoPath: father?.parentPhotoPath || mother?.parentPhotoPath || null,
+      miscDocs,
       medicalConditions: student.medicalConditions,
       allergies: student.allergies,
       createdAt: createdFormatted,
-      apaarId: student.apaarId,
+      apaarId: student.apaarId ? decryptData(student.apaarId) : null,
       recordStatus: student.recordStatus,
       className: latestSession?.className || "NURSERY",
       sessionYear: latestSession?.sessionYear || "2026-2027",
@@ -174,8 +208,10 @@ export default async function DirectorDashboardPage() {
       stats={{
         pendingAdmissionsCount: initialStudents.length,
         pendingDeletionsCount: pendingDeletions.length,
+        pendingEditRequestsCount,
         approvedCount: totalApproved,
         rejectedCount: totalRejected,
+        tcIssuedCount,
       }}
       recentAuditLogs={recentAuditLogs}
     />

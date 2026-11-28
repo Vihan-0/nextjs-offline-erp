@@ -3,6 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import prisma from "@/lib/prisma";
 import { getEnclosureUrl } from "@/lib/enclosures";
+import { formatStudentFullName, getStudentInitials } from "@/lib/studentName";
 import {
   Users,
   UserPlus,
@@ -23,29 +24,82 @@ import {
   Printer,
   CheckCircle2,
   Lock,
+  GraduationCap,
 } from "lucide-react";
 
+export const dynamic = "force-dynamic";
+
 export default async function Home() {
-  // Fetch real-time statistics
-  const [totalStudents, totalSessions, totalMarks, recentStudents, pendingApprovals] = await Promise.all([
-    prisma.student.count().catch(() => 0),
-    prisma.academicSession.count().catch(() => 0),
-    prisma.mark.count().catch(() => 0),
-    prisma.student
-      .findMany({
+  // Fetch strictly accurate live institutional KPIs (never count TC_ISSUED/PENDING/REJECTED as active!)
+  let activeScholars = 0;
+  let totalSessions = 0;
+  let totalMarks = 0;
+  let tcArchiveCount = 0;
+  let unifiedPendingApprovals = 0;
+  let recentStudents: {
+    id: string;
+    srNumber: string;
+    firstName: string;
+    middleName: string | null;
+    lastName: string;
+    photoPath: string | null;
+    currentClass: string | null;
+    admissionClass: string | null;
+    academicSessions: { className: string }[];
+    parents: { relationType: string; firstName: string; lastName: string }[];
+  }[] = [];
+
+  try {
+    const [
+      approvedCount,
+      sessionsCount,
+      marksCount,
+      tcCount,
+      pendingAdmissionsCount,
+      pendingEditReqCount,
+      legacyPendingDeletionsCount,
+      recentRows,
+    ] = await Promise.all([
+      prisma.student.count({ where: { recordStatus: "APPROVED" } }),
+      prisma.academicSession.count(),
+      prisma.mark.count(),
+      prisma.student.count({ where: { recordStatus: "TC_ISSUED" } }),
+      prisma.student.count({ where: { recordStatus: { in: ["PENDING", "PENDING_UPDATE"] } } }),
+      prisma.studentEditRequest.count({ where: { status: "PENDING" } }),
+      prisma.student.count({
+        where: {
+          recordStatus: "PENDING_DELETION",
+          editRequests: { none: { status: "PENDING", changeType: "DELETE_STUDENT" } },
+        },
+      }),
+      prisma.student.findMany({
+        where: {
+          recordStatus: { notIn: ["TC_ISSUED", "REJECTED", "PASSED_OUT"] },
+        },
         take: 5,
         orderBy: { createdAt: "desc" },
         include: {
           academicSessions: {
-            orderBy: { createdAt: "desc" },
+            orderBy: [{ sessionYear: "desc" }, { createdAt: "desc" }],
             take: 1,
           },
           parents: true,
         },
-      })
-      .catch(() => []),
-    prisma.student.count({ where: { recordStatus: "PENDING" } }).catch(() => 0),
-  ]);
+      }),
+    ]);
+
+    activeScholars = approvedCount;
+    totalSessions = sessionsCount;
+    totalMarks = marksCount;
+    tcArchiveCount = tcCount;
+    unifiedPendingApprovals =
+      pendingAdmissionsCount + pendingEditReqCount + legacyPendingDeletionsCount;
+    recentStudents = recentRows;
+  } catch (err) {
+    console.error("[Home] Failed to load live institutional KPI metrics:", err);
+  }
+
+  const totalStudents = activeScholars;
 
   return (
     <div
@@ -108,53 +162,60 @@ export default async function Home() {
 
             {/* Quick Metrics Badges */}
             <div className="pt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div
-                className="rounded-2xl p-3.5 border"
+              <Link
+                href="/directory"
+                className="rounded-2xl p-3.5 border transition-opacity hover:opacity-90"
                 style={{
                   backgroundColor: "rgba(255, 255, 255, 0.12)",
                   borderColor: "rgba(255, 255, 255, 0.2)",
                 }}
               >
-                <span className="text-[11px] block font-semibold" style={{ color: "#bfdbfe" }}>Total Enrolled</span>
-                <span className="text-xl sm:text-2xl font-black block" style={{ color: "#ffffff" }}>{totalStudents}</span>
-                <span className="text-[10px] block font-bold" style={{ color: "#6ee7b7" }}>Active Scholars</span>
-              </div>
+                <span className="text-[11px] block font-semibold" style={{ color: "#bfdbfe" }}>Active Scholars</span>
+                <span className="text-xl sm:text-2xl font-black block" style={{ color: "#ffffff" }}>{activeScholars}</span>
+                <span className="text-[10px] block font-bold" style={{ color: "#6ee7b7" }}>Approved &amp; Enrolled</span>
+              </Link>
 
-              <div
-                className="rounded-2xl p-3.5 border"
+              <Link
+                href="/director-dashboard"
+                className="rounded-2xl p-3.5 border transition-opacity hover:opacity-90"
                 style={{
                   backgroundColor: "rgba(255, 255, 255, 0.12)",
                   borderColor: "rgba(255, 255, 255, 0.2)",
                 }}
               >
-                <span className="text-[11px] block font-semibold" style={{ color: "#bfdbfe" }}>Academic Sessions</span>
-                <span className="text-xl sm:text-2xl font-black block" style={{ color: "#ffffff" }}>{totalSessions}</span>
-                <span className="text-[10px] block font-bold" style={{ color: "#7dd3fc" }}>Recorded Years</span>
-              </div>
+                <span className="text-[11px] block font-semibold" style={{ color: "#bfdbfe" }}>Pending Approvals</span>
+                <span className="text-xl sm:text-2xl font-black block" style={{ color: "#ffffff" }}>{unifiedPendingApprovals}</span>
+                <span className="text-[10px] block font-bold" style={{ color: "#fde047" }}>Admissions, Edits &amp; TCs</span>
+              </Link>
 
-              <div
-                className="rounded-2xl p-3.5 border"
+              <Link
+                href="/tc-register"
+                className="rounded-2xl p-3.5 border transition-opacity hover:opacity-90"
                 style={{
                   backgroundColor: "rgba(255, 255, 255, 0.12)",
                   borderColor: "rgba(255, 255, 255, 0.2)",
                 }}
               >
-                <span className="text-[11px] block font-semibold" style={{ color: "#bfdbfe" }}>Marks Ledger</span>
-                <span className="text-xl sm:text-2xl font-black block" style={{ color: "#ffffff" }}>{totalMarks}</span>
-                <span className="text-[10px] block font-bold" style={{ color: "#fde047" }}>Graded Entries</span>
-              </div>
+                <span className="text-[11px] block font-semibold" style={{ color: "#bfdbfe" }}>TC Archive</span>
+                <span className="text-xl sm:text-2xl font-black block" style={{ color: "#ffffff" }}>{tcArchiveCount}</span>
+                <span className="text-[10px] block font-bold" style={{ color: "#fca5a5" }}>Frozen Passed Scholars</span>
+              </Link>
 
-              <div
-                className="rounded-2xl p-3.5 border"
+              <Link
+                href="/promotions"
+                className="rounded-2xl p-3.5 border transition-opacity hover:opacity-90"
                 style={{
                   backgroundColor: "rgba(255, 255, 255, 0.12)",
                   borderColor: "rgba(255, 255, 255, 0.2)",
                 }}
               >
-                <span className="text-[11px] block font-semibold" style={{ color: "#bfdbfe" }}>Print Standards</span>
-                <span className="text-xl sm:text-2xl font-black block" style={{ color: "#ffffff" }}>300 DPI</span>
-                <span className="text-[10px] block font-bold" style={{ color: "#6ee7b7" }}>A4 & PVC Ready</span>
-              </div>
+                <span className="text-[11px] block font-semibold" style={{ color: "#bfdbfe" }}>Year-End Rollover</span>
+                <span className="text-xl sm:text-2xl font-black flex items-center gap-1.5" style={{ color: "#ffffff" }}>
+                  <GraduationCap className="w-5 h-5" style={{ color: "#93c5fd" }} />
+                  Promotions
+                </span>
+                <span className="text-[10px] block font-bold" style={{ color: "#7dd3fc" }}>{totalMarks} Marks · {totalSessions} Sessions</span>
+              </Link>
             </div>
           </div>
         </section>
@@ -651,17 +712,17 @@ export default async function Home() {
                         {student.photoPath ? (
                           <img
                             src={getEnclosureUrl(student.photoPath)}
-                            alt={student.firstName}
+                            alt={formatStudentFullName(student.firstName, student.middleName, student.lastName)}
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          `${student.firstName.charAt(0)}${student.lastName.charAt(0)}`
+                          getStudentInitials(student.firstName, student.middleName, student.lastName)
                         )}
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="font-bold text-sm" style={{ color: "#0f172a" }}>
-                            {student.firstName} {student.lastName}
+                            {formatStudentFullName(student.firstName, student.middleName, student.lastName)}
                           </span>
                           <span
                             className="font-mono text-[11px] font-bold px-2 py-0.2 rounded border"

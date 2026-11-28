@@ -2,7 +2,10 @@
 
 import prisma from "@/lib/prisma";
 import crypto from "crypto";
+import fs from "fs/promises";
+import path from "path";
 import { revalidatePath } from "next/cache";
+import { getReceiptTraceCode } from "@/lib/feeLedger";
 
 /**
  * Generates an authentic, cryptographically random 8-character hex trace code
@@ -41,6 +44,7 @@ export type AuditLogItem = {
   timestamp: Date;
   student?: {
     firstName: string;
+    middleName?: string | null;
     lastName: string;
     srNumber: string;
   };
@@ -163,6 +167,7 @@ export async function getRecentAuditLedger(limit: number = 50): Promise<AuditLog
         student: {
           select: {
             firstName: true,
+            middleName: true,
             lastName: true,
             srNumber: true,
           },
@@ -179,6 +184,7 @@ export async function getRecentAuditLedger(limit: number = 50): Promise<AuditLog
 
 /**
  * Retrieves a single audit log by its unique trace code for public document verification.
+ * Also resolves fee receipts whether looked up by Trace ID (FEE-YYYY-NNNN) or Receipt # (TH/FEE/YYYY/NNNN).
  */
 export async function getAuditLogByTraceCode(traceCode: string) {
   try {
@@ -187,24 +193,189 @@ export async function getAuditLogByTraceCode(traceCode: string) {
     }
 
     const cleanCode = traceCode.trim().toUpperCase();
-    const log = await prisma.auditLog.findUnique({
-      where: { traceCode: cleanCode },
-      include: {
-        student: {
-          include: {
-            parents: true,
-            academicSessions: {
-              orderBy: { createdAt: "desc" },
-              take: 1,
-            },
+    const studentInclude = {
+      student: {
+        include: {
+          parents: true,
+          academicSessions: {
+            orderBy: { createdAt: "desc" as const },
+            take: 1,
           },
         },
       },
-    });
+    };
 
-    return log;
+    // 1. Direct lookup by AuditLog.traceCode
+    const log = await prisma.auditLog.findUnique({
+      where: { traceCode: cleanCode },
+      include: studentInclude,
+    });
+    if (log) {
+      // Check if this trace code corresponds to an official TransferCertificateRecord (including CANCELLED status)
+      const matchingTC = await prisma.transferCertificateRecord.findFirst({
+        where: {
+          OR: [{ traceCode: log.traceCode }, { traceCode: cleanCode }],
+        },
+        select: {
+          id: true,
+          tcNumber: true,
+          status: true,
+          cancelledAt: true,
+          cancelReason: true,
+          leavingClass: true,
+          leavingDate: true,
+          conduct: true,
+          promotedTo: true,
+          feeDuesStatus: true,
+          reasonForLeaving: true,
+          issuedBy: true,
+        },
+      });
+      return {
+        ...log,
+        tcRecordStatus: matchingTC ?? null,
+      };
+    }
+
+    // 2. Fallback: Match TransferCertificateRecord by traceCode OR tcNumber (e.g., "TC/2026/001")
+    const tcRecord = await prisma.transferCertificateRecord.findFirst({
+      where: {
+        OR: [{ traceCode: cleanCode }, { tcNumber: cleanCode }],
+      },
+      include: studentInclude,
+    });
+    if (tcRecord) {
+      return {
+        id: tcRecord.id,
+        actionType: tcRecord.status === "CANCELLED" ? "TC_CANCELLED" : "ISSUE_TC",
+        studentSrNumber: tcRecord.studentSrNumber,
+        traceCode: tcRecord.traceCode,
+        details: JSON.stringify({
+          tcNumber: tcRecord.tcNumber,
+          studentName: tcRecord.studentName,
+          fatherName: tcRecord.fatherName,
+          leavingClass: tcRecord.leavingClass,
+          leavingDate: tcRecord.leavingDate.toISOString(),
+          yearsStudied: tcRecord.yearsStudied,
+          conduct: tcRecord.conduct,
+          promotedTo: tcRecord.promotedTo || "—",
+          feeDuesStatus: tcRecord.feeDuesStatus || "NIL",
+          reasonForLeaving: tcRecord.reasonForLeaving || "—",
+          issuedBy: tcRecord.issuedBy,
+          status: tcRecord.status,
+          cancelReason: tcRecord.cancelReason,
+        }),
+        timestamp: tcRecord.issueDate,
+        student: tcRecord.student,
+        tcRecordStatus: {
+          id: tcRecord.id,
+          tcNumber: tcRecord.tcNumber,
+          status: tcRecord.status,
+          cancelledAt: tcRecord.cancelledAt,
+          cancelReason: tcRecord.cancelReason,
+          leavingClass: tcRecord.leavingClass,
+          leavingDate: tcRecord.leavingDate,
+          conduct: tcRecord.conduct,
+          promotedTo: tcRecord.promotedTo,
+          feeDuesStatus: tcRecord.feeDuesStatus,
+          reasonForLeaving: tcRecord.reasonForLeaving,
+          issuedBy: tcRecord.issuedBy,
+        },
+      };
+    }
+
+    // 3. Fallback: Fee receipt normalized trace code (e.g. user entered "TH/FEE/2026/0001")
+    const normalizedFeeTrace = getReceiptTraceCode(cleanCode);
+    if (normalizedFeeTrace !== cleanCode) {
+      const feeTraceLog = await prisma.auditLog.findUnique({
+        where: { traceCode: normalizedFeeTrace },
+        include: studentInclude,
+      });
+      if (feeTraceLog) {
+        return {
+          ...feeTraceLog,
+          tcRecordStatus: null,
+        };
+      }
+    }
+
+    // 4. Fallback: Match directly against FeePayment.receiptNumber (supports legacy receipts too)
+    const feePayment = await prisma.feePayment.findUnique({
+      where: { receiptNumber: cleanCode },
+      include: {
+        feeProfile: {
+          include: studentInclude,
+        },
+      },
+    });
+    if (feePayment) {
+      return {
+        id: feePayment.id,
+        actionType: "FEE_PAYMENT",
+        studentSrNumber: feePayment.studentSrNumber,
+        traceCode: getReceiptTraceCode(feePayment.receiptNumber),
+        details: JSON.stringify({
+          receiptNumber: feePayment.receiptNumber,
+          sessionYear: feePayment.sessionYear,
+          className: feePayment.className,
+          monthCovered: feePayment.monthCovered,
+          installmentNumber: feePayment.installmentNumber,
+          installmentPaid: feePayment.installmentPaid,
+          lateFeeFine: feePayment.lateFeeFine,
+          totalPaid: feePayment.totalPaid,
+          modeOfPayment: feePayment.modeOfPayment,
+          paymentReceivedBy: feePayment.paymentReceivedBy,
+          status: feePayment.status,
+          concessionSnapshot: feePayment.concessionSnapshot,
+          voidReason: feePayment.voidReason,
+        }),
+        timestamp: feePayment.paymentDate,
+        student: feePayment.feeProfile.student,
+        tcRecordStatus: null,
+      };
+    }
+
+    return null;
   } catch (err) {
     console.error(`Error verifying trace code ${traceCode}:`, err);
     return null;
   }
+}
+
+/**
+ * Persists an immutable offline audit record for permanently deleted students
+ * in `storage/deletion-audit.jsonl` (safe after cascade deletion removes the Student FK target).
+ */
+export async function recordDeletedStudentAuditEntry(params: {
+  studentSrNumber: string;
+  studentName?: string;
+  deletedBy: string;
+  reason?: string;
+  requestId?: string;
+}): Promise<{ success: boolean; traceCode: string }> {
+  const traceCode = await generateTraceCode("DEL");
+  const entry = {
+    traceCode,
+    actionType: "STUDENT_DELETED",
+    studentSrNumber: params.studentSrNumber.trim().toUpperCase(),
+    studentName: params.studentName || null,
+    deletedBy: params.deletedBy,
+    reason: params.reason || "Permanent record removal",
+    requestId: params.requestId || null,
+    timestamp: new Date().toISOString(),
+  };
+
+  try {
+    const storageDir = path.join(process.cwd(), "storage");
+    await fs.mkdir(storageDir, { recursive: true });
+    await fs.appendFile(
+      path.join(storageDir, "deletion-audit.jsonl"),
+      JSON.stringify(entry) + "\n",
+      "utf8"
+    );
+  } catch (err) {
+    console.error("Failed to write deletion audit log entry:", err);
+  }
+
+  return { success: true, traceCode };
 }
